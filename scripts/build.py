@@ -21,6 +21,57 @@ auto="""async function autoSchedule(){try{const r=await fetch('./schedule.json',
 $('#mode').dispatchEvent(new Event('change'));autoSchedule();setInterval(autoSchedule,15*60*1000);"""
 s,n=re.subn(r"^try\{let saved=JSON\.parse\(localStorage\.getItem\('railwayGTFS3'\).*$",lambda m:auto,s,flags=re.M)
 assert n==1
+
+# Phase 4: keep the original scene geometry/depth aligned, but composite moving
+# stock on its own transparent layer and cache the schedule/clock calculations.
+replace("</style></head>", """ 
+.scene{isolation:isolate;min-height:0;background:#687762}
+.scene .backdrop,.scene canvas{position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;object-position:50% 50%;pointer-events:none}
+.scene .backdrop{z-index:0;filter:saturate(.90) contrast(1.09) brightness(.98)}
+.scene canvas{z-index:1;filter:saturate(.90) contrast(1.09) brightness(.98)}
+.scene .tag,.scene .orientation{z-index:2}
+.scene .tag{background:#14201bb0;padding:9px 13px;border-radius:4px;box-shadow:0 2px 12px #0002}
+.side{background:#182122}.board{background:#101819;border-color:#ffffff12}
+</style></head>""")
+replace("canvas.getContext('2d',{alpha:false})","canvas.getContext('2d',{alpha:true})")
+replace("const images={}, sprites={};", "const images={}, sprites={};const backdrop=document.createElement('img');backdrop.className='backdrop';backdrop.alt='';backdrop.setAttribute('aria-hidden','true');view.prepend(backdrop);let shownNight=null;")
+replace("for(const n of Object.keys(ASSETS))images[n]=await getImage(n);","await Promise.all(Object.keys(ASSETS).map(async n=>{images[n]=await getImage(n)}));backdrop.src=images.day.src;shownNight=false;")
+replace("function timeStockholm(){const f=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Stockholm',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date());return f.split(':').reduce((a,b)=>a*60+Number(b),0)}", """const clockFmt=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Stockholm',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+let wallSecond=-1,wallTime=0,wallDay=0;
+function refreshWall(){const ms=Date.now(),sec=Math.floor(ms/1000);if(sec!==wallSecond){const now=new Date(ms);wallTime=clockFmt.format(now).split(':').reduce((a,b)=>a*60+Number(b),0);wallDay=dayNum(dateKey(now));wallSecond=sec}return (ms%1000)/1000}
+function timeStockholm(){const frac=refreshWall();return wallTime+frac}""")
+replace("function absoluteClock(){return dayNum(dateKey())*86400+timeStockholm()}", "function absoluteClock(){const frac=refreshWall();return wallDay*86400+wallTime+frac}")
+replace("function dynamics(e){let m=models[e.kind]", "const motionCache=new WeakMap();function dynamics(e){const cached=motionCache.get(e);if(cached)return cached;let m=models[e.kind]")
+replace("return {stop,entry,out,t1,t2}}", "const result={stop,entry,out,t1,t2};motionCache.set(e,result);return result}")
+replace("function eventsAt(t){let day=Math.floor(t/86400);if(official)return [day-2,day-1,day,day+1].flatMap(officialDay);const src=custom??[];return [day-1,day,day+1].flatMap(d=>src.map(e=>({...e,arr:e.arr+d*86400,dep:e.dep+d*86400})));}", """let eventMemo=null;
+function eventsAt(t){let day=Math.floor(t/86400);if(eventMemo&&eventMemo.day===day&&eventMemo.official===official&&eventMemo.custom===custom)return eventMemo.events;let events;if(official)events=[day-2,day-1,day,day+1].flatMap(officialDay);else{const src=custom??[];events=[day-1,day,day+1].flatMap(d=>src.map(e=>({...e,arr:e.arr+d*86400,dep:e.dep+d*86400})))}eventMemo={day,official,custom,events};return events}""")
+replace("function active(t){let seen=new Set();return eventsAt(t).map(e=>state(e,t)).filter(Boolean).sort((a,b)=>a.e.arr-b.e.arr).filter(s=>{if(seen.has(s.e.track))return false;seen.add(s.e.track);return true})}", """// Protect the physical track, not merely the platform number: 3/5 and
+// 4/6 share a longitudinal axis; approach tracks can also converge.
+function conflict(a,b){if(a.e.track===b.e.track)return true;const ra=routes[a.e.track-1],rb=routes[b.e.track-1],la=trainLength(a.e)/2+3,lb=trainLength(b.e)/2+3,lo=Math.max(a.x-la,b.x-lb),hi=Math.min(a.x+la,b.x+lb);if(lo>hi)return false;const steps=Math.max(1,Math.ceil((hi-lo)/2));for(let i=0;i<=steps;i++){const x=lo+(hi-lo)*i/steps;if(Math.abs(trackZ(ra,x)-trackZ(rb,x))<3.6)return true}return false}
+let candidateMemo=null;
+function active(t){const all=eventsAt(t),bucket=Math.floor(t/5);if(!candidateMemo||candidateMemo.all!==all||candidateMemo.bucket!==bucket){const lo=bucket*5,hi=lo+5;candidateMemo={all,bucket,events:all.filter(e=>{if(!e.track)return false;const d=dynamics(e);return e.arr-(e.departureOnly?0:d.t1)<=hi&&e.dep+(e.arrivalOnly?0:d.t2)>=lo})}}const states=candidateMemo.events.map(e=>state(e,t)).filter(Boolean).sort((a,b)=>a.e.arr-b.e.arr||a.e.track-b.e.track||String(a.e.uid||a.e.id).localeCompare(String(b.e.uid||b.e.id)));const accepted=[];for(const st of states){if(!accepted.some(a=>conflict(a,st)))accepted.push(st)}return accepted}""")
+# Re-use depth-masked sprites for cars that have not moved on screen.
+replace("function drawCar(c){const [px,py,dep]=project(c.x,0,c.z),x=Math.round(px-cx),y=Math.round(py-cy);", """const carCache=new Map();
+function carPosition(c){const [px,py,dep]=project(c.x,0,c.z);return [Math.round(px-cx),Math.round(py-cy),dep]}
+function carSignature(c){const [x,y,dep]=carPosition(c);return c.key+':'+x+':'+y+':'+Math.round(dep*20)}
+function drawCar(c){const [x,y,dep]=carPosition(c);""")
+replace("const sp=sprites[c.key];if(!sp)return;const a=image.data", "const sp=sprites[c.key];if(!sp)return;const key=(night?'n':'d')+carSignature(c);const cached=carCache.get(key);if(cached){ctx.drawImage(cached,x,y);return}const a=image.data")
+replace("sg.putImageData(image,0,0);ctx.drawImage(scratch,x,y)}", """const tile=document.createElement('canvas');tile.width=SW;tile.height=SH;tile.getContext('2d').putImageData(image,0,0);carCache.set(key,tile);if(carCache.size>160)carCache.delete(carCache.keys().next().value);ctx.drawImage(tile,x,y)}""")
+replace("function render(t,a){ctx.drawImage(images[night?'night':'day'],0,0);let cars=a.flatMap(carsOf).sort((a,b)=>a.depth-b.depth);for(let c of cars)drawCar(c);rendered++;}", """let previousCars=[],previousSignature='';
+function render(t,a){if(shownNight!==night){backdrop.src=images[night?'night':'day'].src;shownNight=night;previousSignature=''}const cars=a.flatMap(carsOf).sort((a,b)=>a.depth-b.depth);const sig=(night?'n':'d')+cars.map(carSignature).join('|');if(sig===previousSignature)return;for(const car of previousCars){const [x,y]=carPosition(car);ctx.clearRect(x,y,SW,SH)}for(const car of cars)drawCar(car);previousCars=cars;previousSignature=sig;rendered++}""")
+replace("function loop(now){if(!ready)return;frame++;const t=timeNow();if(now-lastTime>32||lastTime<0){lastTime=now;let a=active(t);render(t,a);if(Math.floor(t)!==lastBoard){lastBoard=Math.floor(t);updateBoard(t,a);}}requestAnimationFrame(loop)}", """function loop(now){if(!ready)return;frame++;if(!document.hidden&&(now-lastTime>=1000/30||lastTime<0)){lastTime=now;const t=timeNow(),a=active(t);render(t,a);if(Math.floor(t)!==lastBoard){lastBoard=Math.floor(t);updateBoard(t,a)}}requestAnimationFrame(loop)}""")
+replace("version:'0.3.1'","version:'0.4.0'")
+replace("renderer:'fixed-camera 3D-model sprites with depth compositing'","renderer:'static backdrop, cached depth-masked sprites, dirty-region rendering'")
+# Ensure script parses before it can be published.
+import subprocess
+js=re.search(r'<script>(.*)</script>',s,re.S).group(1)
+check=Path('site-js-check.js')
+check.write_text(js,encoding='utf-8')
+try:
+    subprocess.run(['node','--check',str(check)],check=True)
+finally:
+    check.unlink(missing_ok=True)
+
 Path('site').mkdir(exist_ok=True)
 Path('site/index.html').write_text(s,encoding='utf-8')
 Path('site/.nojekyll').touch()
