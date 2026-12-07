@@ -152,7 +152,7 @@ def clean_station(raw, is_night):
     bgr=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR)
     assert bgr is not None and bgr.shape[:2]==(1456,2400), 'Unexpected scene dimensions'
     lab=cv2.cvtColor(bgr,cv2.COLOR_BGR2LAB)
-    lum=lab[:,:,0]
+    lum=lab[:,:,0].copy()
     # Detect coherent structure at a larger scale than the one-pixel texture noise.
     guide=cv2.GaussianBlur(lum.astype(np.float32),(0,0),1.25)
     gx=cv2.Sobel(guide,cv2.CV_32F,1,0,ksize=3)/8
