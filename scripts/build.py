@@ -132,6 +132,76 @@ function updateBoard(t,a){let es=eventsAt(t),bucket=Math.floor(t/10);if(!boardMe
 replace("const tile=document.createElement('canvas');tile.width=SW;tile.height=SH;tile.getContext('2d').putImageData(image,0,0);carCache.set(key,tile);if(carCache.size>160)carCache.delete(carCache.keys().next().value);ctx.drawImage(tile,x,y)", "if(c.moving){sg.putImageData(image,0,0);ctx.drawImage(scratch,x,y)}else{const tile=document.createElement('canvas');tile.width=SW;tile.height=SH;tile.getContext('2d').putImageData(image,0,0);carCache.set(key,tile);if(carCache.size>160)carCache.delete(carCache.keys().next().value);ctx.drawImage(tile,x,y)}")
 replace("cars.push({x,z,key:e.kind", "cars.push({x,z,moving:s.v>0,key:e.kind")
 
+
+# Phase 4.2 — offline, edge-aware cleanup of the baked station images.
+# Do not modify the projection, depth maps or sprite atlases.
+import base64
+import json
+import sys
+import subprocess
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+                    'numpy==2.2.6', 'opencv-python-headless==4.12.0.88'], check=True)
+    import cv2
+    import numpy as np
+
+def clean_station(raw, is_night):
+    bgr=cv2.imdecode(np.frombuffer(raw,np.uint8),cv2.IMREAD_COLOR)
+    assert bgr is not None and bgr.shape[:2]==(1456,2400), 'Unexpected scene dimensions'
+    lab=cv2.cvtColor(bgr,cv2.COLOR_BGR2LAB)
+    lum=lab[:,:,0]
+    # Detect coherent structure at a larger scale than the one-pixel texture noise.
+    guide=cv2.GaussianBlur(lum.astype(np.float32),(0,0),1.25)
+    gx=cv2.Sobel(guide,cv2.CV_32F,1,0,ksize=3)/8
+    gy=cv2.Sobel(guide,cv2.CV_32F,0,1,ksize=3)/8
+    edge=cv2.magnitude(gx,gy)
+    protect=np.clip((edge-2.0)/13.0,0,1)
+    flat=1-protect
+    # Median filtering removes the colored pinholes and raster speckles.
+    # Bilateral smoothing follows surfaces without blurring architectural edges.
+    med=cv2.medianBlur(lum,3)
+    den=cv2.bilateralFilter(med,7,13 if is_night else 17,3.0)
+    weight=(.35+.55*flat)
+    light=lum.astype(np.float32)*(1-weight)+den.astype(np.float32)*weight
+    # Subtle edge-only definition, never sharpen the remaining texture noise.
+    broad=cv2.GaussianBlur(light,(0,0),.9)
+    light=np.clip(light+.20*protect*(light-broad),0,255)
+    lab[:,:,0]=np.rint(light).astype(np.uint8)
+    for channel in (1,2):
+        c=lab[:,:,channel]
+        med=cv2.medianBlur(c,5)
+        den=cv2.bilateralFilter(med,7,15,3.0)
+        weight=.45+.48*flat
+        lab[:,:,channel]=np.rint(c*(1-weight)+den*weight).clip(0,255).astype(np.uint8)
+    result=cv2.cvtColor(lab,cv2.COLOR_LAB2BGR)
+    # Lossless WebP avoids introducing another generation of JPEG artifacts.
+    ok,encoded=cv2.imencode('.webp',result,[cv2.IMWRITE_WEBP_QUALITY,101])
+    assert ok
+    before=np.abs(lum.astype(np.float32)-cv2.medianBlur(lum,3).astype(np.float32))
+    after=np.abs(light-cv2.medianBlur(np.rint(light).astype(np.uint8),3).astype(np.float32))
+    area=protect<.10
+    print(f'Scene {"night" if is_night else "day"}: {bgr.shape[1]}x{bgr.shape[0]}, flat-area pixel residual {before[area].mean():.3f} -> {after[area].mean():.3f}; {len(encoded)} bytes')
+    return encoded.tobytes()
+
+assets_match=re.search(r'const ASSETS=(\{[^\n]*\});',s)
+assert assets_match,'Missing scene assets'
+assets=json.loads(assets_match.group(1))
+Path('site').mkdir(exist_ok=True)
+for name in ('day','night'):
+    raw=base64.b64decode(assets[name].split(',',1)[1])
+    path=Path('site')/f'uppsala-{name}-v42.webp'
+    path.write_bytes(clean_station(raw,name=='night'))
+    assets[name]='./'+path.name
+# Keep large static images separately cacheable. Other assets remain untouched.
+s=s[:assets_match.start(1)]+json.dumps(assets,separators=(',',':'))+s[assets_match.end(1):]
+replace("filter:saturate(.96) contrast(.96) brightness(1.025);image-rendering:auto","filter:none;image-rendering:auto")
+# The GPU sprite colors now match the unfiltered scene.
+replace("c=mix(c,clamp((c-0.5)*0.96+0.5125,0.0,1.0),1.0-uNight);","")
+replace("version:'0.4.1'","version:'0.4.2'")
+
 # Ensure script parses before it can be published.
 import subprocess
 js=re.search(r'<script>(.*)</script>',s,re.S).group(1)
