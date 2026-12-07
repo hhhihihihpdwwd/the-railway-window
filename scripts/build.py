@@ -62,6 +62,76 @@ function render(t,a){if(shownNight!==night){backdrop.src=images[night?'night':'d
 replace("function loop(now){if(!ready)return;frame++;const t=timeNow();if(now-lastTime>32||lastTime<0){lastTime=now;let a=active(t);render(t,a);if(Math.floor(t)!==lastBoard){lastBoard=Math.floor(t);updateBoard(t,a);}}requestAnimationFrame(loop)}", """function loop(now){if(!ready)return;frame++;if(!document.hidden&&(now-lastTime>=1000/30||lastTime<0)){lastTime=now;const t=timeNow(),a=active(t);render(t,a);if(Math.floor(t)!==lastBoard){lastBoard=Math.floor(t);updateBoard(t,a)}}requestAnimationFrame(loop)}""")
 replace("version:'0.3.1'","version:'0.4.0'")
 replace("renderer:'fixed-camera 3D-model sprites with depth compositing'","renderer:'static backdrop, cached depth-masked sprites, dirty-region rendering'")
+
+# Phase 4.1: hardware compositing with fractional-pixel motion and antialiased
+# depth-tested sprite edges. Keep the 2D renderer for unsupported hardware.
+replace("filter:saturate(.90) contrast(1.09) brightness(.98)", "filter:none")
+replace(".scene .backdrop{z-index:0;filter:none}", ".scene .backdrop{z-index:0;filter:saturate(.96) contrast(.96) brightness(1.025);image-rendering:auto}")
+replace(".scene canvas{z-index:1;filter:none}", ".scene canvas{z-index:1;filter:none;image-rendering:auto}")
+replace("Phase 3 · Sollfahrplan", "Phase 4 · Sollfahrplan")
+replace("version:'0.4.0'", "version:'0.4.1'")
+replace("renderer:'static backdrop, cached depth-masked sprites, dirty-region rendering'", "get renderer(){return gpu?'WebGL GPU · depth-tested sprites':'Canvas 2D fallback'}")
+# Replace load() without touching the embedded image data.
+start=s.index('async function load(){')
+end=s.index('// All timetable times',start)
+old_load=s[start:end]
+prepare=old_load[old_load.index('const sd=pixels(images.depth);'):old_load.index("ready=true;")]
+s=s[:start]+"""let gpu=null,fallbackPrepared=false;
+function prepareFallback(){if(fallbackPrepared)return;"""+prepare+"""fallbackPrepared=true}
+async function load(){
+ await Promise.all(Object.keys(ASSETS).map(async n=>{images[n]=await getImage(n)}));
+ backdrop.src=images.day.src;shownNight=false;
+ try{gpu=createGpuRenderer()}catch(e){console.warn('WebGL renderer unavailable',e);gpu=null}
+ if(!gpu)prepareFallback();
+ ready=true;$('#loading').hidden=true;requestAnimationFrame(loop);
+}
+"""+s[end:]
+gpu_source=r"""
+function createGpuRenderer(){
+ const surface=document.createElement('canvas');surface.width=W;surface.height=H;
+ surface.setAttribute('aria-hidden','true');
+ const gl=surface.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:false,depth:false,stencil:false,preserveDrawingBuffer:false,powerPreference:'high-performance',failIfMajorPerformanceCaveat:true});
+ if(!gl)return null;
+ const vs='attribute vec2 aPos;attribute vec2 aAtlas;attribute float aDepth;uniform vec2 uSceneSize;varying vec2 vScene;varying vec2 vAtlas;varying float vDepth;void main(){vScene=aPos;vAtlas=aAtlas;vDepth=aDepth;gl_Position=vec4(aPos.x/uSceneSize.x*2.0-1.0,1.0-aPos.y/uSceneSize.y*2.0,0.0,1.0);}';
+ const fs='precision highp float;uniform sampler2D uColor;uniform sampler2D uSpriteDepth;uniform sampler2D uSceneDepth;uniform vec2 uSceneSize;uniform vec2 uAtlasSize;uniform float uNight;varying vec2 vScene;varying vec2 vAtlas;varying float vDepth;float sceneDepth(vec2 p){vec4 d=texture2D(uSceneDepth,(floor(p)+0.5)/uSceneSize);return (d.r*255.0*256.0+d.g*255.0)/64.0-400.0;}vec4 sampleCar(vec2 p,float d){vec2 uv=(p+0.5)/uAtlasSize;vec4 z=texture2D(uSpriteDepth,uv);float depth=(z.r*255.0*256.0+z.g*255.0)/512.0-32.0;float a=z.a*step(d-0.035,vDepth+depth);vec3 c=texture2D(uColor,uv).rgb;c=mix(c,clamp((c-0.5)*0.96+0.5125,0.0,1.0),1.0-uNight);return vec4(c*a,a);}void main(){vec2 p=vAtlas-0.5;vec2 b=floor(p);vec2 f=fract(p);float d=sceneDepth(vScene);vec4 a=sampleCar(b,d);vec4 b1=sampleCar(b+vec2(1.0,0.0),d);vec4 c=sampleCar(b+vec2(0.0,1.0),d);vec4 e=sampleCar(b+vec2(1.0,1.0),d);gl_FragColor=mix(mix(a,b1,f.x),mix(c,e,f.x),f.y);}';
+ function shader(type,source){const sh=gl.createShader(type);gl.shaderSource(sh,source);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh}
+ const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,vs));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,fs));gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);
+ function texture(im){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);if(gl.getError()!==gl.NO_ERROR)throw Error('WebGL texture upload failed');return t}
+ const day=texture(images.atlasDay),dark=texture(images.atlasNight),sd=texture(images.atlasDepth),bg=texture(images.depth);
+ const uniform=n=>gl.getUniformLocation(prog,n);
+ gl.uniform2f(uniform('uSceneSize'),W,H);gl.uniform2f(uniform('uAtlasSize'),images.atlasDepth.width,images.atlasDepth.height);
+ const nightUniform=uniform('uNight');
+ function bind(unit,t,n){gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,t);gl.uniform1i(uniform(n),unit)}
+ bind(0,day,'uColor');bind(1,sd,'uSpriteDepth');bind(2,bg,'uSceneDepth');
+ const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);const data=new Float32Array(8*7*6*5);gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW);
+ for(const [name,size,offset] of [['aPos',2,0],['aAtlas',2,8],['aDepth',1,16]]){const loc=gl.getAttribLocation(prog,name);gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,size,gl.FLOAT,false,20,offset)}
+ gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+ surface.addEventListener('webglcontextlost',event=>{event.preventDefault();gpu=null;surface.remove();canvas.style.display='';prepareFallback();previousCars=[];previousSignature='';lastTime=-1});
+ canvas.style.display='none';view.insertBefore(surface,canvas);
+ let darkShown=false;
+ return {draw(cars,isNight){
+  if(darkShown!==isNight){gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,isNight?dark:day);darkShown=isNight}
+  gl.uniform1f(nightUniform,isNight?1:0);
+  let i=0;
+  function vertex(x,y,u,v,d){data[i++]=x;data[i++]=y;data[i++]=u;data[i++]=v;data[i++]=d}
+  for(const car of cars){const m=meta[car.key];if(!m)continue;const [px,py,d]=project(car.x,0,car.z),x=px-cx,y=py-cy,u=m[0],v=m[1];if(x+SW<0||x>=W||y+SH<0||y>=H)continue;
+   vertex(x,y,u,v,d);vertex(x+SW,y,u+SW,v,d);vertex(x,y+SH,u,v+SH,d);
+   vertex(x,y+SH,u,v+SH,d);vertex(x+SW,y,u+SW,v,d);vertex(x+SW,y+SH,u+SW,v+SH,d);
+  }
+  gl.clear(gl.COLOR_BUFFER_BIT);if(i){gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,data.subarray(0,i));gl.drawArrays(gl.TRIANGLES,0,i/5)}
+ }};
+}
+"""
+replace("let previousCars=[],previousSignature='';",gpu_source+"\nlet previousCars=[],previousSignature='';")
+replace("const sig=(night?'n':'d')+cars.map(carSignature).join('|');if(sig===previousSignature)return;", """const sig=(night?'n':'d')+cars.map(c=>gpu?c.key+':'+c.x.toFixed(3)+':'+c.z.toFixed(3):carSignature(c)).join('|');if(sig===previousSignature)return;if(gpu){gpu.draw(cars,night);previousSignature=sig;rendered++;return}""")
+replace("now-lastTime>=1000/30", "now-lastTime>=(gpu?0:1000/30)")
+# Avoid rebuilding the two full departure/arrival boards every second.
+replace("function updateBoard(t,a){let es=eventsAt(t);makeBoard('#departures',es,'dep',t);makeBoard('#arrivals',es,'arr',t);", """let boardMemo=null;
+function updateBoard(t,a){let es=eventsAt(t),bucket=Math.floor(t/10);if(!boardMemo||boardMemo.es!==es||boardMemo.bucket!==bucket){makeBoard('#departures',es,'dep',t);makeBoard('#arrivals',es,'arr',t);boardMemo={es,bucket}}""")
+# Re-use the existing scratch canvas for moving cars in the fallback renderer.
+replace("const tile=document.createElement('canvas');tile.width=SW;tile.height=SH;tile.getContext('2d').putImageData(image,0,0);carCache.set(key,tile);if(carCache.size>160)carCache.delete(carCache.keys().next().value);ctx.drawImage(tile,x,y)", "if(c.moving){sg.putImageData(image,0,0);ctx.drawImage(scratch,x,y)}else{const tile=document.createElement('canvas');tile.width=SW;tile.height=SH;tile.getContext('2d').putImageData(image,0,0);carCache.set(key,tile);if(carCache.size>160)carCache.delete(carCache.keys().next().value);ctx.drawImage(tile,x,y)}")
+replace("cars.push({x,z,key:e.kind", "cars.push({x,z,moving:s.v>0,key:e.kind")
+
 # Ensure script parses before it can be published.
 import subprocess
 js=re.search(r'<script>(.*)</script>',s,re.S).group(1)
