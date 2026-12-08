@@ -234,7 +234,7 @@ ambient.width=W;ambient.height=H;
 const ag=ambient.getContext('2d',{alpha:true});
 view.insertBefore(ambient,canvas);
 const AX=W/2004,AY=H/1216;
-let life=true,ambientLast=-1,ambientRects=[],ambientEpoch=performance.now();
+let life=true,ambientLast=-1,ambientRects=[],ambientEpoch=performance.now(),ambientCost=0;
 let seed=4721;
 function rnd(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
 const slope=.343,roadAngle=Math.atan(slope);
@@ -308,8 +308,8 @@ function drawBike(x,y,dir,sec){const px=x*AX,py=y*AY;if(px<0||px>W||py<0||py>H)r
 function clearAmbient(){for(const r of ambientRects)ag.clearRect(...r);ambientRects=[]}
 function drawAmbient(now,t,a){
  if(!life||document.hidden)return;
- if(ambientLast>=0&&now-ambientLast<(gpu?32:48))return;
- ambientLast=now;clearAmbient();
+ if(ambientLast>=0&&now-ambientLast<Math.max(gpu?32:48,ambientCost*5))return;
+ ambientLast=now;const started=performance.now();clearAmbient();
  // Independent of the actual train simulation, but day/night and activity
  // vary with the station's simulated local time.
  const sec=(now-ambientEpoch)/1000,hour=mod(t,86400)/3600;
@@ -320,15 +320,16 @@ function drawAmbient(now,t,a){
   drawAmbientSprite(makeVehicle(v),x,y)
  }
  for(const b of bikePaths){if(quiet)continue;const x=b.dir>0?mod(b.offset+sec*17,2180)-88:2092-mod(b.offset+sec*17,2180);drawBike(x,b.base+slope*x,b.dir,sec)}
- const density=quiet?.18:peak?.98:a.length?.86:.63;
+ const density=(quiet?.18:peak?.98:a.length?.86:.63)*(ambientCost>10?.72:1);
  for(const p of walkers){
   if(p.delay>density)continue;
   const len=p.hi-p.lo,cycle=mod(p.phase*2+sec*p.pace/len,2),dir=cycle<1?1:-1;
-  const walking=!p.wait||mod(sec+p.shift*9,85)>65;
-  const u=walking?(cycle<1?cycle:2-cycle):p.phase;
+  const waitClock=mod(sec+p.shift*9,85),walking=!p.wait||(waitClock>65&&waitClock<82);
+  const u=p.wait?Math.max(0,Math.min(1,p.phase+Math.sin(Math.PI*Math.max(0,Math.min(1,(waitClock-65)/17)))*Math.min(.045,5/len))):(cycle<1?cycle:2-cycle);
   const x=p.lo+u*len,y=p.base+slope*x+(walking?Math.sin(sec*8+p.shift)*.35:0);
   person(x,y,p,walking,sec*8+p.shift,dir)
  }
+ ambientCost=.87*ambientCost+.13*(performance.now()-started);
 }
 $('#ambientToggle').onclick=()=>{life=!life;$('#ambientToggle').setAttribute('aria-pressed',String(life));clearAmbient();ambientLast=-1};
 """
