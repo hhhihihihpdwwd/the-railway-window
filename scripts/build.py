@@ -201,7 +201,7 @@ assets=json.loads(assets_match.group(1))
 Path('site').mkdir(exist_ok=True)
 for name in ('day','night'):
     raw=base64.b64decode(assets[name].split(',',1)[1])
-    path=Path('site')/f'uppsala-{name}-v51.webp'
+    path=Path('site')/f'uppsala-{name}-v52.webp'
     path.write_bytes(clean_station(raw,name=='night'))
     assets[name]='./'+path.name
 # Keep large static images separately cacheable. Other assets remain untouched.
@@ -214,14 +214,14 @@ replace("version:'0.4.1'","version:'0.4.2'")
 
 # Phase 5: slightly restore clean structural detail and remove baked road cars
 # before denoising; the animated traffic uses those same lanes.
-replace("version:'0.4.2'","version:'0.5.1'")
+replace("version:'0.4.2'","version:'0.5.2'")
 replace("phase:3,version:","phase:5,version:")
 replace("Phase 4 · Sollfahrplan","Phase 5 · Sollfahrplan")
 replace("</style></head>", """
 .scene .ambient{z-index:1;pointer-events:none}
 .scene canvas:not(.ambient):not(.doors){z-index:2}
 .scene .doors{z-index:3;pointer-events:none}
-.scene .backdrop,.scene canvas{inset:-4.5%;width:109%;height:109%;max-width:none;max-height:none;object-fit:cover;object-position:50% 50%}
+.scene .backdrop,.scene canvas{inset:-12%;width:124%;height:124%;max-width:none;max-height:none;object-fit:cover;object-position:50% 50%}
 .scene .tag,.scene .orientation{z-index:4}
 #loading{z-index:5}
 #ambientToggle[aria-pressed=false]{opacity:.60}
@@ -248,13 +248,13 @@ function poly(g,pts,color){g.fillStyle=color;g.beginPath();g.moveTo(pts[0][0],pt
 function roadZ(intercept){const p=project(0,0,0),q=project(1,0,0),r=project(0,0,1),m=(q[1]-p[1])/(q[0]-p[0]);return (intercept*AY-(p[1]-m*p[0]))/((r[1]-p[1])-m*(r[0]-p[0]))}
 // Measured road centerlines in the original 2004x1216 image. Convert them
 // into the same metric coordinate system as the railway.
-const roadCenters=[-182,35,483,690].map(roadZ);
+const roadCenters=[-169,30,480,697].map(roadZ);
 const traffic=[];
 for(let road=0;road<roadCenters.length;road++)for(const dir of [-1,1]){
- const n=road===1||road===2?6:4,span=660,spacing=span/n,velocity=road===1||road===2?9:12;
+ const n=road===1||road===2?6:4,span=840,spacing=span/n,velocity=road===1||road===2?9:12;
  for(let i=0;i<n;i++){
   const k=rnd(),kind=(road===1||road===2)&&i===2&&dir===1?'bus':k>.88?'van':k<.10?'taxi':'car';
-  traffic.push({road,z:roadCenters[road]+dir*3.0,dir,velocity:velocity+(dir>0?.5:0),span,offset:i*spacing+(rnd()-.5)*spacing*.25,kind,color:kind==='bus'?'#47755a':kind==='taxi'?'#d9b24c':bodyColors[Math.floor(rnd()*bodyColors.length)]});
+  traffic.push({road,z:roadCenters[road]+dir*2.15,dir,velocity:velocity+(dir>0?.5:0),span,offset:i*spacing+(rnd()-.5)*spacing*.25,kind,color:kind==='bus'?'#47755a':kind==='taxi'?'#d9b24c':bodyColors[Math.floor(rnd()*bodyColors.length)]});
  }
 }
 const vehicleCache=new Map();
@@ -284,10 +284,37 @@ function makeVehicle(v){
  if(bus){for(let i=0;i<5;i++){const x=b+1+i*1.55;face([[x,shoulder-.7,r+.01],[x+1.2,shoulder-.7,r+.01],[x+1.2,shoulder-.1,r+.01],[x,shoulder-.1,r+.01]],night?'#b9a66d':'#526d75')}}
  if(v.kind==='taxi')face([[-.35,top+.1,-.3],[.35,top+.1,-.3],[.35,top+.1,.3],[-.35,top+.1,.3]],'#ebdb9e');
  for(const z of [l+.18,r-.38]){face([[f+.015,.45,z],[f+.015,.45,z+.2],[f+.015,.67,z+.2],[f+.015,.67,z]],night?'#fff3c9':'#e9e9d8');face([[b-.015,.45,z],[b-.015,.45,z+.2],[b-.015,.65,z+.2],[b-.015,.65,z]],'#b85a4b')}
- const out={c,len:L};vehicleCache.set(key,out);return out;
+ // Store opaque pixels and their relative ground depths once per sprite.
+ const raw=g.getImageData(0,0,c.width,c.height),entries=[];
+ const p0=project(0,0,0),px=project(1,0,0),pz=project(0,0,1);
+ const aa=px[0]-p0[0],bb=pz[0]-p0[0],cc=px[1]-p0[1],dd=pz[1]-p0[1],det=aa*dd-bb*cc;
+ for(let j=0;j<c.height;j++)for(let i=0;i<c.width;i++){const k=(j*c.width+i)*4;if(!raw.data[k+3])continue;const u=i-c.width/2,vv=j-c.height/2,wx=(u*dd-bb*vv)/det,wz=(aa*vv-cc*u)/det;const dep=wx*basis[0][2]+wz*basis[2][2];entries.push({i,j,k,dep})}
+ const out={c,len:L,raw,entries,height:h};vehicleCache.set(key,out);return out;
 }
 function tile(g,c,px,py,rects){const x=px-c.width/2,y=py-c.height/2;g.drawImage(c,x,y);rects.push([Math.floor(x)-2,Math.floor(y)-2,c.width+4,c.height+4])}
-function drawVehicle(v,x){const sp=makeVehicle(v);if(!groundVisible(x,v.z,sp.len))return;const p=project(x,0,v.z);tile(ag,sp.c,p[0],p[1],ambientRects)}
+// Occlude only the pixels behind geometry. The car itself never despawns
+// because a tree, lamp, road edge or building intersects a single test point.
+const vehicleScratch=document.createElement('canvas');vehicleScratch.width=100;vehicleScratch.height=64;
+const vg=vehicleScratch.getContext('2d'),vehiclePixels=vg.createImageData(100,64);
+function drawVehicle(v,x){
+ const sp=makeVehicle(v),p=project(x,0,v.z),left=Math.round(p[0]-50),top=Math.round(p[1]-32);
+ if(left>=W||top>=H||left+100<=0||top+64<=0)return;
+ const dst=vehiclePixels.data,src=sp.raw.data;
+ dst.fill(0);let visible=0,masked=0;
+ for(const e of sp.entries){
+  const px=left+e.i,py=top+e.j;
+  if(px<0||py<0||px>=W||py>=H){masked++;continue}
+  const obstacle=depthAt(px,py);
+  // Upper depth envelope of a vehicle, with a soft transition at occluders.
+  const clearance=p[2]+e.dep+sp.height*1.38+1.25-obstacle;
+  const f=Math.max(0,Math.min(1,(clearance+.4)/1.15));
+  if(f<.995)masked++;
+  if(f<=0)continue;const k=e.k;dst[k]=src[k];dst[k+1]=src[k+1];dst[k+2]=src[k+2];dst[k+3]=Math.round(src[k+3]*f);visible++;
+ }
+ if(!visible)return;
+ if(masked===0){tile(ag,sp.c,p[0],p[1],ambientRects);return}
+ vg.putImageData(vehiclePixels,0,0);ag.drawImage(vehicleScratch,left,top);ambientRects.push([left-2,top-2,104,68])
+}
 function drawBike(x,z,dir,sec){if(!groundVisible(x,z,1.7))return;const p=project(x,0,z);ag.save();ag.translate(p[0],p[1]);const end=project(x+dir,0,z);ag.rotate(Math.atan2(end[1]-p[1],end[0]-p[0]));ag.strokeStyle=night?'#777d80':'#3e4d4d';ag.lineWidth=.85;for(const q of [-3.6,3.6]){ag.beginPath();ag.ellipse(q,0,1.8,1.25,0,0,Math.PI*2);ag.stroke()}ag.beginPath();ag.moveTo(-3.6,0);ag.lineTo(0,-2);ag.lineTo(3.6,0);ag.lineTo(-3.6,0);ag.stroke();ag.fillStyle=night?'#59716a':'#68887a';ag.fillRect(-1.3,-4.1,2.6,3.2);ag.fillStyle='#b9a18b';ag.beginPath();ag.arc(1,-5,.9,0,Math.PI*2);ag.fill();ag.restore();ambientRects.push([Math.floor(p[0])-12,Math.floor(p[1])-12,25,25])}
 // Platform corridors and stairheads correspond to the existing model.
 // z is across-track distance, not a screen-space approximation.
@@ -313,10 +340,10 @@ function paintDoor(d,f){
 const personCache=new WeakMap();
 function appearance(random){return {coat:coatColors[Math.floor(random()*coatColors.length)],skin:random()<.3?'#a57d60':'#d0b095',bag:random()<.35,step:random()*6.28}}
 function personWorld(pos,p,walking,t){
- if(pos.alpha<=0||!visiblePoint(pos.x,pos.y+1.15,pos.z,.35))return;
+ if(pos.alpha<=0||!visiblePoint(pos.x,pos.y+1.62,pos.z,.85))return;
  const [px,py]=project(pos.x,pos.y,pos.z);if(px<0||px>W||py<0||py>H)return;
  const sway=walking?Math.sin(t*8+p.step)*.65:0;
- ag.save();ag.globalAlpha=pos.alpha;ag.translate(px,py);
+ ag.save();ag.globalAlpha=pos.alpha;ag.translate(px,py);ag.scale(1.13,1.13);
  ag.fillStyle=night?'#0005':'#25382d38';ag.beginPath();ag.ellipse(1.4,1.2,2.1,.85,0,0,Math.PI*2);ag.fill();
  ag.strokeStyle=night?'#333a3f':'#303c43';ag.lineWidth=1;ag.beginPath();ag.moveTo(-.65,-2.8);ag.lineTo(-.9-sway,0);ag.moveTo(.65,-2.8);ag.lineTo(.9+sway,0);ag.stroke();
  ag.fillStyle=shade(p.coat,night?.68:1);ag.beginPath();ag.roundRect(-1.5,-6.2,3,4.1,.8);ag.fill();
@@ -330,27 +357,34 @@ function makePassengers(e){
  const w=doorWindow(e),doors=doorsFor(e);if(!w||!doors.length)return [];
  const random=rng(hash(String(e.uid||e.id)+':'+e.arr+':'+e.track)),p=platforms[e.track],out=[],hour=mod(e.arr,86400)/3600;
  const rush=(hour>=7&&hour<9)||(hour>=16&&hour<19),quiet=hour<5||hour>=23;
- const n=quiet?3:rush?14:9,span=w.close-w.open,alightN=e.departureOnly?0:Math.min(n,Math.max(1,Math.floor(span/2))),boardN=e.arrivalOnly?0:Math.min(n+2,Math.max(1,Math.floor(span/2)));
- const stairsX=-7,stairZ=p.z;
- function chosen(i){return doors[(i+Math.floor(random()*doors.length))%doors.length]}
+ const n=quiet?12:rush?52:34,span=w.close-w.open,parallel=Math.max(1,Math.floor(doors.length/2)),capacity=Math.max(1,Math.floor(span/2)*parallel),alightN=e.departureOnly?0:Math.min(n,capacity),boardN=e.arrivalOnly?0:Math.min(n+10,capacity);
+ const stairsX=p.z>=14?-12:-7,stairZ=p.z;
+ const shift=Math.floor(random()*doors.length);function chosen(i){return doors[(i+shift)%doors.length]}
  for(let i=0;i<alightN;i++){
-  const d=chosen(i),start=w.open+1.1+Math.min(span*.26,i*1.3),edge=start+Math.min(2.2,span*.16),lane=d.x+(random()-.5)*1.8,walk=Math.abs(lane-stairsX)/(1.15+random()*.35),end=edge+2+walk;
+  const d=chosen(i),start=w.open+1.1+Math.min(span*.26,Math.floor(i/parallel)*1.5),edge=start+Math.min(2.2,span*.16),lane=d.x+(random()-.5)*3.2,walk=Math.abs(lane-stairsX)/(1.15+random()*.35),end=edge+2+walk;
   if(edge>=w.close)continue;
   const path=[P(start,d.x,d.z,.75,0),P(edge,d.x,d.trackZ+d.side*2.45,.65,1),P(edge+2,lane,p.z),P(end,stairsX,stairZ),P(end+3,stairsX-3,stairZ,-.65,0)];
   out.push({look:appearance(random),path,kind:'out',doorEnd:edge})
  }
  for(let i=0;i<boardN;i++){
-  const d=chosen(i),waitX=d.x+(random()-.5)*3,waitZ=p.z+(random()-.5)*.8;
-  const boardStart=w.open+Math.max(1.4,span*.42)+Math.min(span*.27,i*.9),finish=Math.min(w.close-.15,boardStart+Math.min(4,span*.22));if(finish-boardStart<.5)continue;
-  const reach=boardStart-(5+random()*30),walk=Math.abs(waitX-stairsX)/(1.05+random()*.4),spawn=reach-walk-4;
+  const d=chosen(i),waitX=d.x+(random()-.5)*9,waitZ=p.z+(random()-.5)*2.1;
+  const boardStart=w.open+Math.max(1.4,span*.42)+Math.min(span*.27,Math.floor(i/parallel)*1.15),finish=Math.min(w.close-.15,boardStart+Math.min(4,span*.22));if(finish-boardStart<.5)continue;
+  const reach=Math.min(e.arr-(55+random()*220),boardStart-6),walk=Math.abs(waitX-stairsX)/(1.05+random()*.4),spawn=reach-walk-4;
   const path=[P(spawn,stairsX-3,stairZ,-.65,0),P(spawn+4,stairsX,stairZ),P(reach,waitX,waitZ),P(boardStart,waitX,waitZ),P(boardStart+(finish-boardStart)*.55,d.x,d.trackZ+d.side*2.45),P(finish,d.x,d.z,.75,0)];
   out.push({look:appearance(random),path,kind:'in',doorStart:boardStart})
  }
  return out;
 }
 function getPassengers(e){if(!personCache.has(e))personCache.set(e,makePassengers(e));return personCache.get(e)}
+const forecourt=[];
+for(let i=0;i<42;i++){
+ const rr=rng(8811+i*113),side=i%2?1:-1,z=side>0?34+rr()*3.5:-35-rr()*2.2;
+ const outer=(i%4<2?-1:1)*(120+rr()*120),inner=-6+rr()*18,into=i%3!==0,from=into?outer:inner,to=into?inner:outer;
+ const duration=Math.abs(to-from)/(1.1+rr()*.4),period=duration+35+rr()*65;
+ forecourt.push({from,to,z,duration,period,offset:rr()*period,rank:rr(),look:appearance(rr)})
+}
 let nearMemo=null;
-function nearbyEvents(t){const all=eventsAt(t),bucket=Math.floor(t/10);if(!nearMemo||nearMemo.all!==all||nearMemo.bucket!==bucket){const lo=bucket*10;nearMemo={all,bucket,events:all.filter(e=>e.track&&e.dep>=lo-280&&e.arr<=lo+310)}}return nearMemo.events}
+function nearbyEvents(t){const all=eventsAt(t),bucket=Math.floor(t/10);if(!nearMemo||nearMemo.all!==all||nearMemo.bucket!==bucket){const lo=bucket*10;nearMemo={all,bucket,events:all.filter(e=>e.track&&e.dep>=lo-330&&e.arr<=lo+630)}}return nearMemo.events}
 function clearAmbient(){for(const r of ambientRects)ag.clearRect(...r);ambientRects=[];for(const r of doorRects)dg.clearRect(...r);doorRects=[]}
 function drawAmbient(now,t,a){
  if(document.hidden)return;
@@ -361,15 +395,23 @@ function drawAmbient(now,t,a){
  for(const st of a){if(st.v>0||t<st.e.arr||t>=st.e.dep)continue;stopped.add(st.e);const f=doorFraction(st.e,t);if(f>0)for(const d of doorsFor(st.e))paintDoor(d,f)}
  if(life){
   const sec=(now-ambientEpoch)/1000,hour=mod(t,86400)/3600,quiet=hour<5||hour>=23,peak=(hour>=7&&hour<9)||(hour>=16&&hour<19);
-  for(let i=0;i<traffic.length;i++){const v=traffic[i];if((quiet&&i%3!==0)||(!peak&&!quiet&&i%5===0))continue;const u=mod(v.offset+sec*v.velocity,v.span),x=v.dir>0?u-330:330-u;drawVehicle(v,x)}
-  if(!quiet)for(let i=0;i<2;i++){const dir=i? -1:1,z=roadCenters[i?3:0]+dir*3, x=dir*(mod(sec*4.2+i*197,660)-330);drawBike(x,z,dir,sec)}
+  for(let i=0;i<traffic.length;i++){const v=traffic[i];if((quiet&&i%3!==0)||(!peak&&!quiet&&i%5===0))continue;const u=mod(v.offset+sec*v.velocity,v.span),x=v.dir>0?u-420:420-u;drawVehicle(v,x)}
+  if(!quiet)for(let i=0;i<2;i++){const dir=i? -1:1,z=roadCenters[i?3:0]+dir*3, x=dir*(mod(sec*4.2+i*197,840)-420);drawBike(x,z,dir,sec)}
   const people=[];
   for(const e of nearbyEvents(t))for(const p of getPassengers(e)){
    if(p.kind==='out'&&t<p.doorEnd&&!stopped.has(e))continue;
    if(p.kind==='in'&&t>=p.doorStart&&!stopped.has(e))continue;
    const pos=samplePath(p.path,t);if(pos){const d=project(pos.x,pos.y,pos.z)[2];people.push({p,pos,d})}
   }
-  people.sort((x,y)=>x.d-y.d);for(const q of people.slice(-100))personWorld(q.pos,q.p.look,q.pos.walking,t)
+  // Additional one-way public forecourt traffic: arrivals walk toward the
+  // station, departures away from it. They enter and leave at path endpoints.
+  for(const p of forecourt){
+   const u=mod(sec+p.offset,p.period),duration=p.duration;if(u>=duration)continue;
+   if(quiet&&p.rank>.27)continue;
+   const f=u/duration,xx=p.from+(p.to-p.from)*f,alpha=Math.min(1,u/2,(duration-u)/2);
+   const pos={x:xx,z:p.z,y:.08,alpha,walking:true};people.push({p,pos,d:project(xx,.08,p.z)[2]})
+  }
+  people.sort((x,y)=>x.d-y.d);for(const q of people.slice(-320))personWorld(q.pos,q.p.look,q.pos.walking,t)
  }
  ambientCost=.87*ambientCost+.13*(performance.now()-started);
 }
