@@ -201,7 +201,7 @@ assets=json.loads(assets_match.group(1))
 Path('site').mkdir(exist_ok=True)
 for name in ('day','night'):
     raw=base64.b64decode(assets[name].split(',',1)[1])
-    path=Path('site')/f'uppsala-{name}-v50.webp'
+    path=Path('site')/f'uppsala-{name}-v51.webp'
     path.write_bytes(clean_station(raw,name=='night'))
     assets[name]='./'+path.name
 # Keep large static images separately cacheable. Other assets remain untouched.
@@ -214,124 +214,167 @@ replace("version:'0.4.1'","version:'0.4.2'")
 
 # Phase 5: slightly restore clean structural detail and remove baked road cars
 # before denoising; the animated traffic uses those same lanes.
-replace("version:'0.4.2'","version:'0.5.0'")
+replace("version:'0.4.2'","version:'0.5.1'")
 replace("phase:3,version:","phase:5,version:")
 replace("Phase 4 · Sollfahrplan","Phase 5 · Sollfahrplan")
 replace("</style></head>", """
 .scene .ambient{z-index:1;pointer-events:none}
-.scene canvas:not(.ambient){z-index:2}
-.scene .tag,.scene .orientation{z-index:3}
+.scene canvas:not(.ambient):not(.doors){z-index:2}
+.scene .doors{z-index:3;pointer-events:none}
+.scene .backdrop,.scene canvas{inset:-4.5%;width:109%;height:109%;max-width:none;max-height:none;object-fit:cover;object-position:50% 50%}
+.scene .tag,.scene .orientation{z-index:4}
 #loading{z-index:5}
 #ambientToggle[aria-pressed=false]{opacity:.60}
 </style></head>""")
 replace('<div class="controls"><select id="mode"', '<div class="controls"><button id="ambientToggle" aria-pressed="true" title="Straßenverkehr und Fußgänger ein- oder ausschalten">✦ Stadtleben</button><select id="mode"')
 ambient_source=r"""
-// All coordinates are calibrated to the existing 2004×1216 reference view;
-// the rendered layer has the exact aspect ratio and crop of the train layer.
-const ambient=document.createElement('canvas');
-ambient.className='ambient';ambient.setAttribute('aria-hidden','true');
-ambient.width=W;ambient.height=H;
-const ag=ambient.getContext('2d',{alpha:true});
-view.insertBefore(ambient,canvas);
-const AX=W/2004,AY=H/1216;
-let life=true,ambientLast=-1,ambientRects=[],ambientEpoch=performance.now(),ambientCost=0;
-let seed=4721;
-function rnd(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
-const slope=.343,roadAngle=Math.atan(slope);
+
+// Phase 5.1: every actor shares the station's orthographic world projection.
+const ambient=document.createElement('canvas'),doorLayer=document.createElement('canvas');
+ambient.className='ambient';doorLayer.className='doors';
+for(const c of [ambient,doorLayer]){c.width=W;c.height=H;c.setAttribute('aria-hidden','true');view.insertBefore(c,canvas)}
+const ag=ambient.getContext('2d',{alpha:true}),dg=doorLayer.getContext('2d',{alpha:true});
+let life=true,ambientLast=-1,ambientRects=[],doorRects=[],ambientEpoch=performance.now(),ambientCost=0,ambientDepth=null;
+function depthAt(px,py){const x=Math.round(px),y=Math.round(py);if(x<0||x>=W||y<0||y>=H)return -Infinity;const i=y*W+x;if(staticDepth)return staticDepth[i];if(!ambientDepth)ambientDepth=pixels(images.depth);return (ambientDepth[i*4]*256+ambientDepth[i*4+1])/64-400}
+function visiblePoint(x,y,z,margin=.6){const [px,py,d]=project(x,y,z);return px>=-35&&px<W+35&&py>=-35&&py<H+35&&depthAt(px,py)<=d+margin}
+function groundVisible(x,z,len){return visiblePoint(x,0.12,z,1.0)&&visiblePoint(x-len*.38,.12,z,1.1)&&visiblePoint(x+len*.38,.12,z,1.1)}
+function hash(s){let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);return h>>>0}
+function rng(h){return ()=>{h=(Math.imul(h,1664525)+1013904223)>>>0;return h/4294967296}}
+const rnd=rng(4721),AX=W/2004,AY=H/1216;
 const bodyColors=['#8c979b','#526b78','#ddd9cc','#b26845','#334b57','#78806b','#bfc4c1','#6b5052'];
 const coatColors=['#33494e','#6d7277','#ad744b','#3e4e67','#64765c','#a3a29b','#695b70','#c3a78a','#3e5555'];
+function shade(hex,f){const n=parseInt(hex.slice(1),16);return 'rgb('+[n>>16,(n>>8)&255,n&255].map(v=>Math.max(0,Math.min(255,Math.round(v*f)))).join(',')+')'}
+function poly(g,pts,color){g.fillStyle=color;g.beginPath();g.moveTo(pts[0][0],pts[0][1]);for(let i=1;i<pts.length;i++)g.lineTo(pts[i][0],pts[i][1]);g.closePath();g.fill()}
+function roadZ(intercept){const p=project(0,0,0),q=project(1,0,0),r=project(0,0,1),m=(q[1]-p[1])/(q[0]-p[0]);return (intercept*AY-(p[1]-m*p[0]))/((r[1]-p[1])-m*(r[0]-p[0]))}
+// Measured road centerlines in the original 2004x1216 image. Convert them
+// into the same metric coordinate system as the railway.
+const roadCenters=[-182,35,483,690].map(roadZ);
 const traffic=[];
-for(const [road,base,count] of [[0,34,8],[1,-154,6],[2,488+15,8],[3,684,6]]){
- for(const dir of [-1,1]){
-  const n=road===1||road===3?Math.max(3,count-2):count;
-  const span=2180,spacing=span/n,velocity=(road===0||road===2?34:43)+(dir===1?2:0);
-  for(let i=0;i<n;i++){
-   const k=rnd(),kind=(road===0||road===2)&&i===2&&dir===1?'bus':k>.87?'van':k<.10?'taxi':'car';
-   traffic.push({road,base:base+(dir===1?10:-10),dir,velocity,span,offset:i*spacing+(rnd()-.5)*spacing*.23,kind,color:kind==='bus'?'#47755a':kind==='taxi'?'#d9b24c':bodyColors[Math.floor(rnd()*bodyColors.length)]});
-  }
- }
-}
-// Walking lanes use open platform ends, uncovered central platform segments,
-// and the pedestrian forecourts; nobody crosses a rail or the traffic lanes.
-const walkingPaths=[
- [180,360,154,4],[178,355,204,4],[165,350,259,5],[150,345,312,5],
- [1040,1120,154,3],[1030,1110,204,3],[1020,1100,259,3],[1000,1090,312,3],
- [1655,1810,154,4],[1640,1800,204,4],[1625,1780,259,4],[1610,1765,312,4],
- [76,300,91,5],[635,745,112,4],[365,630,411,6],[1265,1420,414,5],
- [1640,1810,402,4]
-];
-const walkers=[];
-for(const [lo,hi,base,n] of walkingPaths){
+for(let road=0;road<roadCenters.length;road++)for(const dir of [-1,1]){
+ const n=road===1||road===2?6:4,span=660,spacing=span/n,velocity=road===1||road===2?9:12;
  for(let i=0;i<n;i++){
-  const wait=rnd()<.37,phase=rnd(),lateral=(rnd()-.5)*5;
-  walkers.push({lo,hi,base:base+lateral,phase,wait,pace:4.0+rnd()*3.5,
-    coat:coatColors[Math.floor(rnd()*coatColors.length)],skin:rnd()<.3?'#a57d60':'#d0b095',
-    bag:rnd()<.27,variant:rnd(),shift:rnd()*6,delay:rnd()});
+  const k=rnd(),kind=(road===1||road===2)&&i===2&&dir===1?'bus':k>.88?'van':k<.10?'taxi':'car';
+  traffic.push({road,z:roadCenters[road]+dir*3.0,dir,velocity:velocity+(dir>0?.5:0),span,offset:i*spacing+(rnd()-.5)*spacing*.25,kind,color:kind==='bus'?'#47755a':kind==='taxi'?'#d9b24c':bodyColors[Math.floor(rnd()*bodyColors.length)]});
  }
 }
-const bikePaths=[{base:-154+37,dir:1,offset:75},{base:684-37,dir:-1,offset:940}];
-function rgbShade(hex,f){const n=parseInt(hex.slice(1),16);return 'rgb('+[n>>16,(n>>8)&255,n&255].map(v=>Math.max(0,Math.min(255,Math.round(v*f)))).join(',')+')'}
-const spriteCache=new Map();
+const vehicleCache=new Map();
 function makeVehicle(v){
- const key=v.kind+':'+v.color+':'+v.dir+':'+night;
- if(spriteCache.has(key))return spriteCache.get(key);
- const c=document.createElement('canvas');c.width=68;c.height=34;
- const g=c.getContext('2d');g.translate(34,17);g.scale(AX,AY);g.rotate(roadAngle+(v.dir<0?Math.PI:0));
- const len=v.kind==='bus'?31:v.kind==='van'?20:15.5,w=v.kind==='bus'?7.2:v.kind==='van'?6.8:5.7;
- const x=-len/2,y=-w/2;
- g.fillStyle=night?'#0006':'#22312d48';g.beginPath();g.ellipse(1.7,2.4,len*.57,w*.69,0,0,Math.PI*2);g.fill();
- g.fillStyle='#252c2f';for(const xx of [x+2.7,x+len-3])for(const yy of [y-.6,y+w-.8])g.fillRect(xx,yy,2.4,1.5);
- g.fillStyle=rgbShade(v.color,night?.56:.70);g.beginPath();g.roundRect(x,y+1.1,len,w,1.5);g.fill();
- g.fillStyle=rgbShade(v.color,night?.72:1.04);g.beginPath();g.roundRect(x,y-1,len,w,1.5);g.fill();
- g.fillStyle=night?'#64777b':'#435961';g.fillRect(x+len*.65,y-.55,len*.17,w-1);g.fillRect(x+len*.13,y-.55,len*.10,w-1);
- if(v.kind==='bus'){g.fillStyle=night?'#d4ba71':'#6b858b';for(let i=0;i<5;i++)g.fillRect(x+4+i*4.3,y+w-2.1,3.3,1.8)}
- else{g.fillStyle=rgbShade(v.color,night?.8:1.13);g.fillRect(x+len*.33,y-.7,len*.26,w-.5)}
- if(v.kind==='taxi'){g.fillStyle='#f6e5ad';g.fillRect(-1.7,-1.7,3.4,2)}
- g.fillStyle=night?'#fff3c9':'#eee9d9';g.fillRect(x+len-1,y-.1,1.2,1.1);g.fillRect(x+len-1,y+w-2,1.2,1.1);
- g.fillStyle=night?'#ed654d':'#984d42';g.fillRect(x,y-.1,1,1.1);g.fillRect(x,y+w-2,1,1.1);
- if(night){g.fillStyle='#fff0bb17';g.beginPath();g.moveTo(x+len/2+len/2,0);g.lineTo(x+len+14,-5);g.lineTo(x+len+14,5);g.closePath();g.fill()}
- spriteCache.set(key,c);return c;
+ const key=v.kind+':'+v.color+':'+v.dir+':'+night;if(vehicleCache.has(key))return vehicleCache.get(key);
+ const c=document.createElement('canvas');c.width=100;c.height=64;const g=c.getContext('2d');
+ const origin=project(0,0,0);
+ const pt=(x,y,z)=>{const p=project(x*v.dir,y,z*v.dir);return [50+p[0]-origin[0],32+p[1]-origin[1]]};
+ const bus=v.kind==='bus',van=v.kind==='van',L=bus?10.3:van?5.4:4.4,B=bus?2.45:van?2.05:1.82,h=bus?3.15:van?2.25:1.48;
+ const f=L/2,b=-f,l=-B/2,r=B/2,lower=.35,shoulder=bus?h-.26:van?h-.18:.91,top=h;
+ const col=(f)=>shade(v.color,f*(night?.60:1));
+ const face=(pts,fill)=>poly(g,pts.map(p=>pt(...p)),fill);
+ face([[b-.15,0,l-.12],[f+.20,0,l-.12],[f+.55,0,r+.60],[b+.25,0,r+.60]],night?'#0005':'#25342d40');
+ // Tyres, lower body, visible side and end, then sloped glazing and roof.
+ for(const x of [b+L*.20,f-L*.20])for(const z of [l,r])face([[x-.35,.05,z],[x+.35,.05,z],[x+.35,.58,z],[x-.35,.58,z]],'#263033');
+ face([[b,lower,l],[f,lower,l],[f,shoulder,l],[b,shoulder,l]],col(.72));
+ face([[b,lower,r],[f,lower,r],[f,shoulder,r],[b,shoulder,r]],col(.82));
+ const end=v.dir===1?f:b;
+ face([[end,lower,l],[end,lower,r],[end,shoulder,r],[end,shoulder,l]],col(.70));
+ face([[b,shoulder,l],[f,shoulder,l],[f,shoulder,r],[b,shoulder,r]],col(1.02));
+ const back=bus?b+.28:b+L*.19,front=bus?f-.35:f-L*.27,lr=l+.10,rr=r-.10;
+ face([[back,shoulder,l],[front,shoulder,l],[front-.12,top,lr],[back+.10,top,lr]],'#53676e');
+ face([[back,shoulder,r],[front,shoulder,r],[front-.12,top,rr],[back+.10,top,rr]],night?'#53605e':'#41565c');
+ face([[front,shoulder,l],[front,shoulder,r],[front-.12,top,rr],[front-.12,top,lr]],'#53666b');
+ face([[back,shoulder,l],[back,shoulder,r],[back+.10,top,rr],[back+.10,top,lr]],'#4e6066');
+ face([[back+.10,top,lr],[front-.12,top,lr],[front-.12,top,rr],[back+.10,top,rr]],col(1.14));
+ if(bus){for(let i=0;i<5;i++){const x=b+1+i*1.55;face([[x,shoulder-.7,r+.01],[x+1.2,shoulder-.7,r+.01],[x+1.2,shoulder-.1,r+.01],[x,shoulder-.1,r+.01]],night?'#b9a66d':'#526d75')}}
+ if(v.kind==='taxi')face([[-.35,top+.1,-.3],[.35,top+.1,-.3],[.35,top+.1,.3],[-.35,top+.1,.3]],'#ebdb9e');
+ for(const z of [l+.18,r-.38]){face([[f+.015,.45,z],[f+.015,.45,z+.2],[f+.015,.67,z+.2],[f+.015,.67,z]],night?'#fff3c9':'#e9e9d8');face([[b-.015,.45,z],[b-.015,.45,z+.2],[b-.015,.65,z+.2],[b-.015,.65,z]],'#b85a4b')}
+ const out={c,len:L};vehicleCache.set(key,out);return out;
 }
-function drawAmbientSprite(c,x,y){const px=x*AX-c.width/2,py=y*AY-c.height/2;if(px+c.width<0||py+c.height<0||px>W||py>H)return;ag.drawImage(c,px,py);ambientRects.push([Math.floor(px)-2,Math.floor(py)-2,c.width+4,c.height+4])}
-function person(x,y,p,walking,step,dir){
- const px=x*AX,py=y*AY;if(px<0||px>W||py<0||py>H)return;
- const sway=walking?Math.sin(step)*.65:0;
- ag.save();ag.translate(px,py);ag.scale(AX,AY);
+function tile(g,c,px,py,rects){const x=px-c.width/2,y=py-c.height/2;g.drawImage(c,x,y);rects.push([Math.floor(x)-2,Math.floor(y)-2,c.width+4,c.height+4])}
+function drawVehicle(v,x){const sp=makeVehicle(v);if(!groundVisible(x,v.z,sp.len))return;const p=project(x,0,v.z);tile(ag,sp.c,p[0],p[1],ambientRects)}
+function drawBike(x,z,dir,sec){if(!groundVisible(x,z,1.7))return;const p=project(x,0,z);ag.save();ag.translate(p[0],p[1]);const end=project(x+dir,0,z);ag.rotate(Math.atan2(end[1]-p[1],end[0]-p[0]));ag.strokeStyle=night?'#777d80':'#3e4d4d';ag.lineWidth=.85;for(const q of [-3.6,3.6]){ag.beginPath();ag.ellipse(q,0,1.8,1.25,0,0,Math.PI*2);ag.stroke()}ag.beginPath();ag.moveTo(-3.6,0);ag.lineTo(0,-2);ag.lineTo(3.6,0);ag.lineTo(-3.6,0);ag.stroke();ag.fillStyle=night?'#59716a':'#68887a';ag.fillRect(-1.3,-4.1,2.6,3.2);ag.fillStyle='#b9a18b';ag.beginPath();ag.arc(1,-5,.9,0,Math.PI*2);ag.fill();ag.restore();ambientRects.push([Math.floor(p[0])-12,Math.floor(p[1])-12,25,25])}
+// Platform corridors and stairheads correspond to the existing model.
+// z is across-track distance, not a screen-space approximation.
+const platforms={1:{z:-29,side:-1},2:{z:-10,side:1},3:{z:-10,side:-1},4:{z:5,side:1},5:{z:-10,side:-1},6:{z:5,side:1},7:{z:15.4,side:1},8:{z:26,side:1}};
+function doorWindow(e){const dwell=e.dep-e.arr;if(dwell<9)return null;return {open:e.arr+Math.min(2,dwell*.12),close:e.dep-Math.min(4,dwell*.17)}}
+function doorFraction(e,t){const w=doorWindow(e);if(!w||t<=w.open||t>=w.close)return 0;return Math.max(0,Math.min(1,(t-w.open)/1.1,(w.close-t)/1.1))}
+function doorsFor(e){if(!e.track)return [];const m=models[e.kind],r=routes[e.track-1],p=platforms[e.track],stop=stationStop(e),out=[];
+ for(let i=0;i<m.cars;i++){
+  if(e.kind==='X2'&&(i===0||i===m.cars-1))continue;
+  const x=stop+(i-(m.cars-1)/2)*(m.length+m.gap);
+  const offsets=e.kind==='X2'?[-m.length*.37,m.length*.37]:[-m.length*.33,m.length*.33];
+  for(const dx of offsets){const xx=x+dx;if(xx<-202||xx>202)continue;const zz=trackZ(r,xx);out.push({x:xx,z:zz+p.side*1.48,trackZ:zz,side:p.side,platform:p.z,kind:e.kind})}
+ }return out}
+function paintDoor(d,f){
+ if(d.side<0)return; // far-side doors are physically hidden by the train body.
+ if(!visiblePoint(d.x,1.75,d.z,.12))return;
+ const w=(d.kind==='X60'?.84:d.kind==='ER1'?.79:.54)*f,lo=.72,hi=d.kind==='ER1'?2.78:2.70;
+ const pts=[project(d.x-w,lo,d.z),project(d.x+w,lo,d.z),project(d.x+w,hi,d.z),project(d.x-w,hi,d.z)];
+ poly(dg,pts,night?'#443e31':'#26363a');
+ if(f>.48){poly(dg,[project(d.x-w,lo,d.z),project(d.x+w,lo,d.z),project(d.x+w,lo+.18,d.z),project(d.x-w,lo+.18,d.z)],night?'#d5bb78':'#c7c1af')}
+ const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),x=Math.floor(Math.min(...xs))-2,y=Math.floor(Math.min(...ys))-2;doorRects.push([x,y,Math.ceil(Math.max(...xs))-x+3,Math.ceil(Math.max(...ys))-y+3])
+}
+const personCache=new WeakMap();
+function appearance(random){return {coat:coatColors[Math.floor(random()*coatColors.length)],skin:random()<.3?'#a57d60':'#d0b095',bag:random()<.35,step:random()*6.28}}
+function personWorld(pos,p,walking,t){
+ if(pos.alpha<=0||!visiblePoint(pos.x,pos.y+1.15,pos.z,.35))return;
+ const [px,py]=project(pos.x,pos.y,pos.z);if(px<0||px>W||py<0||py>H)return;
+ const sway=walking?Math.sin(t*8+p.step)*.65:0;
+ ag.save();ag.globalAlpha=pos.alpha;ag.translate(px,py);
  ag.fillStyle=night?'#0005':'#25382d38';ag.beginPath();ag.ellipse(1.4,1.2,2.1,.85,0,0,Math.PI*2);ag.fill();
- ag.strokeStyle=night?'#333a3f':'#303c43';ag.lineWidth=.8;ag.beginPath();ag.moveTo(-.55,-2.25);ag.lineTo(-.8-sway,0);ag.moveTo(.55,-2.25);ag.lineTo(.8+sway,0);ag.stroke();
- ag.fillStyle=rgbShade(p.coat,night?.68:1);ag.beginPath();ag.roundRect(-1.2,-5.1,2.4,3.4,.7);ag.fill();
- ag.fillStyle=rgbShade(p.skin,night?.75:1);ag.beginPath();ag.arc(0,-5.8,.85,0,Math.PI*2);ag.fill();
- if(p.bag){ag.fillStyle=night?'#4c4540':'#6d5847';ag.fillRect(dir*1.7-0.65,-2.3,1.3,1.9)}
- ag.restore();ambientRects.push([Math.floor(px)-6,Math.floor(py)-11,13,16])
+ ag.strokeStyle=night?'#333a3f':'#303c43';ag.lineWidth=1;ag.beginPath();ag.moveTo(-.65,-2.8);ag.lineTo(-.9-sway,0);ag.moveTo(.65,-2.8);ag.lineTo(.9+sway,0);ag.stroke();
+ ag.fillStyle=shade(p.coat,night?.68:1);ag.beginPath();ag.roundRect(-1.5,-6.2,3,4.1,.8);ag.fill();
+ ag.fillStyle=shade(p.skin,night?.75:1);ag.beginPath();ag.arc(0,-7.2,1.05,0,Math.PI*2);ag.fill();
+ if(p.bag){ag.fillStyle=night?'#4c4540':'#6d5847';ag.fillRect(1.6,-2.8,1.5,2.3)}
+ ag.restore();ambientRects.push([Math.floor(px)-7,Math.floor(py)-13,15,18])
 }
-function drawBike(x,y,dir,sec){const px=x*AX,py=y*AY;if(px<0||px>W||py<0||py>H)return;ag.save();ag.translate(px,py);ag.scale(AX,AY);ag.rotate(roadAngle+(dir<0?Math.PI:0));ag.strokeStyle=night?'#777d80':'#3e4d4d';ag.lineWidth=.65;for(const q of [-3,3]){ag.beginPath();ag.ellipse(q,1,1.6,.9,0,0,Math.PI*2);ag.stroke()}ag.beginPath();ag.moveTo(-3,1);ag.lineTo(0,-1.8);ag.lineTo(3,1);ag.lineTo(-3,1);ag.stroke();ag.fillStyle=night?'#59716a':'#68887a';ag.fillRect(-1.1,-3,2.3,2.2);ag.fillStyle='#b9a18b';ag.beginPath();ag.arc(1,-3.6,.8,0,Math.PI*2);ag.fill();ag.restore();ambientRects.push([Math.floor(px)-9,Math.floor(py)-9,19,19])}
-function clearAmbient(){for(const r of ambientRects)ag.clearRect(...r);ambientRects=[]}
+const P=(t,x,z,y=.65,alpha=1)=>({t,x,z,y,alpha});
+function samplePath(path,t){if(t<path[0].t||t>=path[path.length-1].t)return null;for(let i=1;i<path.length;i++){const a=path[i-1],b=path[i];if(t>b.t)continue;const u=Math.max(0,Math.min(1,(t-a.t)/Math.max(.001,b.t-a.t))),mix=k=>a[k]+(b[k]-a[k])*u;return {x:mix('x'),z:mix('z'),y:mix('y'),alpha:mix('alpha'),walking:Math.abs(a.x-b.x)+Math.abs(a.z-b.z)+Math.abs(a.y-b.y)>.05}}return null}
+function makePassengers(e){
+ const w=doorWindow(e),doors=doorsFor(e);if(!w||!doors.length)return [];
+ const random=rng(hash(String(e.uid||e.id)+':'+e.arr+':'+e.track)),p=platforms[e.track],out=[],hour=mod(e.arr,86400)/3600;
+ const rush=(hour>=7&&hour<9)||(hour>=16&&hour<19),quiet=hour<5||hour>=23;
+ const n=quiet?3:rush?14:9,span=w.close-w.open,alightN=e.departureOnly?0:Math.min(n,Math.max(1,Math.floor(span/2))),boardN=e.arrivalOnly?0:Math.min(n+2,Math.max(1,Math.floor(span/2)));
+ const stairsX=-7,stairZ=p.z;
+ function chosen(i){return doors[(i+Math.floor(random()*doors.length))%doors.length]}
+ for(let i=0;i<alightN;i++){
+  const d=chosen(i),start=w.open+1.1+Math.min(span*.26,i*1.3),edge=start+Math.min(2.2,span*.16),lane=d.x+(random()-.5)*1.8,walk=Math.abs(lane-stairsX)/(1.15+random()*.35),end=edge+2+walk;
+  if(edge>=w.close)continue;
+  const path=[P(start,d.x,d.z,.75,0),P(edge,d.x,d.trackZ+d.side*2.45,.65,1),P(edge+2,lane,p.z),P(end,stairsX,stairZ),P(end+3,stairsX-3,stairZ,-.65,0)];
+  out.push({look:appearance(random),path,kind:'out',doorEnd:edge})
+ }
+ for(let i=0;i<boardN;i++){
+  const d=chosen(i),waitX=d.x+(random()-.5)*3,waitZ=p.z+(random()-.5)*.8;
+  const boardStart=w.open+Math.max(1.4,span*.42)+Math.min(span*.27,i*.9),finish=Math.min(w.close-.15,boardStart+Math.min(4,span*.22));if(finish-boardStart<.5)continue;
+  const reach=boardStart-(5+random()*30),walk=Math.abs(waitX-stairsX)/(1.05+random()*.4),spawn=reach-walk-4;
+  const path=[P(spawn,stairsX-3,stairZ,-.65,0),P(spawn+4,stairsX,stairZ),P(reach,waitX,waitZ),P(boardStart,waitX,waitZ),P(boardStart+(finish-boardStart)*.55,d.x,d.trackZ+d.side*2.45),P(finish,d.x,d.z,.75,0)];
+  out.push({look:appearance(random),path,kind:'in',doorStart:boardStart})
+ }
+ return out;
+}
+function getPassengers(e){if(!personCache.has(e))personCache.set(e,makePassengers(e));return personCache.get(e)}
+let nearMemo=null;
+function nearbyEvents(t){const all=eventsAt(t),bucket=Math.floor(t/10);if(!nearMemo||nearMemo.all!==all||nearMemo.bucket!==bucket){const lo=bucket*10;nearMemo={all,bucket,events:all.filter(e=>e.track&&e.dep>=lo-280&&e.arr<=lo+310)}}return nearMemo.events}
+function clearAmbient(){for(const r of ambientRects)ag.clearRect(...r);ambientRects=[];for(const r of doorRects)dg.clearRect(...r);doorRects=[]}
 function drawAmbient(now,t,a){
- if(!life||document.hidden)return;
+ if(document.hidden)return;
  if(ambientLast>=0&&now-ambientLast<Math.max(gpu?32:48,ambientCost*5))return;
  ambientLast=now;const started=performance.now();clearAmbient();
- // Independent of the actual train simulation, but day/night and activity
- // vary with the station's simulated local time.
- const sec=(now-ambientEpoch)/1000,hour=mod(t,86400)/3600;
- const quiet=hour<5||hour>=23,peak=(hour>=7&&hour<9)||(hour>=16&&hour<19);
- for(let i=0;i<traffic.length;i++){
-  const v=traffic[i];if(quiet&&i%3!==0||!peak&&!quiet&&i%5===0)continue;
-  const u=mod(v.offset+sec*v.velocity,v.span),x=v.dir>0?u-88:2092-u,y=v.base+slope*x;
-  drawAmbientSprite(makeVehicle(v),x,y)
- }
- for(const b of bikePaths){if(quiet)continue;const x=b.dir>0?mod(b.offset+sec*17,2180)-88:2092-mod(b.offset+sec*17,2180);drawBike(x,b.base+slope*x,b.dir,sec)}
- const density=(quiet?.18:peak?.98:a.length?.86:.63)*(ambientCost>10?.72:1);
- for(const p of walkers){
-  if(p.delay>density)continue;
-  const len=p.hi-p.lo,cycle=mod(p.phase*2+sec*p.pace/len,2),dir=cycle<1?1:-1;
-  const waitClock=mod(sec+p.shift*9,85),walking=!p.wait||(waitClock>65&&waitClock<82);
-  const u=p.wait?Math.max(0,Math.min(1,p.phase+Math.sin(Math.PI*Math.max(0,Math.min(1,(waitClock-65)/17)))*Math.min(.045,5/len))):(cycle<1?cycle:2-cycle);
-  const x=p.lo+u*len,y=p.base+slope*x+(walking?Math.sin(sec*8+p.shift)*.35:0);
-  person(x,y,p,walking,sec*8+p.shift,dir)
+ // Doors remain visible even if the optional street life is disabled.
+ const stopped=new Set();
+ for(const st of a){if(st.v>0||t<st.e.arr||t>=st.e.dep)continue;stopped.add(st.e);const f=doorFraction(st.e,t);if(f>0)for(const d of doorsFor(st.e))paintDoor(d,f)}
+ if(life){
+  const sec=(now-ambientEpoch)/1000,hour=mod(t,86400)/3600,quiet=hour<5||hour>=23,peak=(hour>=7&&hour<9)||(hour>=16&&hour<19);
+  for(let i=0;i<traffic.length;i++){const v=traffic[i];if((quiet&&i%3!==0)||(!peak&&!quiet&&i%5===0))continue;const u=mod(v.offset+sec*v.velocity,v.span),x=v.dir>0?u-330:330-u;drawVehicle(v,x)}
+  if(!quiet)for(let i=0;i<2;i++){const dir=i? -1:1,z=roadCenters[i?3:0]+dir*3, x=dir*(mod(sec*4.2+i*197,660)-330);drawBike(x,z,dir,sec)}
+  const people=[];
+  for(const e of nearbyEvents(t))for(const p of getPassengers(e)){
+   if(p.kind==='out'&&t<p.doorEnd&&!stopped.has(e))continue;
+   if(p.kind==='in'&&t>=p.doorStart&&!stopped.has(e))continue;
+   const pos=samplePath(p.path,t);if(pos){const d=project(pos.x,pos.y,pos.z)[2];people.push({p,pos,d})}
+  }
+  people.sort((x,y)=>x.d-y.d);for(const q of people.slice(-100))personWorld(q.pos,q.p.look,q.pos.walking,t)
  }
  ambientCost=.87*ambientCost+.13*(performance.now()-started);
 }
 $('#ambientToggle').onclick=()=>{life=!life;$('#ambientToggle').setAttribute('aria-pressed',String(life));clearAmbient();ambientLast=-1};
+
 """
 replace("let previousCars=[],previousSignature='';",ambient_source+"\nlet previousCars=[],previousSignature='';")
 replace("render(t,a);if(Math.floor(t)!==lastBoard)", "render(t,a);drawAmbient(now,t,a);if(Math.floor(t)!==lastBoard)")
