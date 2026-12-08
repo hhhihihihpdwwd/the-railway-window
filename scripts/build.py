@@ -214,7 +214,7 @@ replace("version:'0.4.1'","version:'0.4.2'")
 
 # Phase 5: slightly restore clean structural detail and remove baked road cars
 # before denoising; the animated traffic uses those same lanes.
-replace("version:'0.4.2'","version:'0.5.2'")
+replace("version:'0.4.2'","version:'0.5.3'")
 replace("phase:3,version:","phase:5,version:")
 replace("Phase 4 · Sollfahrplan","Phase 5 · Sollfahrplan")
 replace("</style></head>", """
@@ -339,17 +339,59 @@ function paintDoor(d,f){
 }
 const personCache=new WeakMap();
 function appearance(random){return {coat:coatColors[Math.floor(random()*coatColors.length)],skin:random()<.3?'#a57d60':'#d0b095',bag:random()<.35,step:random()*6.28}}
+// Pedestrian sprites are cached by appearance and walking phase. Like vehicles,
+// each opaque pixel is tested against the scene depth instead of toggling
+// the whole figure based on a single point.
+const PW=24,PH=26,PCX=12,PCY=19,personSprites=new Map();
+const personScratch=document.createElement('canvas');personScratch.width=PW;personScratch.height=PH;
+const pg=personScratch.getContext('2d'),personPixels=pg.createImageData(PW,PH);
+function personSprite(p,walking,t){
+ const phase=walking?Math.floor(mod(t*8+p.step,Math.PI*2)/(Math.PI*2)*8):8;
+ const key=[p.coat,p.skin,p.bag,phase,night].join(':');
+ if(personSprites.has(key))return personSprites.get(key);
+ const c=document.createElement('canvas');c.width=PW;c.height=PH;
+ const g=c.getContext('2d');g.translate(PCX,PCY);g.scale(1.13,1.13);
+ const sway=phase===8?0:Math.sin(phase*Math.PI/4)*.65;
+ g.fillStyle=night?'#0005':'#25382d38';g.beginPath();g.ellipse(1.4,1.2,2.1,.85,0,0,Math.PI*2);g.fill();
+ g.strokeStyle=night?'#333a3f':'#303c43';g.lineWidth=1;g.beginPath();g.moveTo(-.65,-2.8);g.lineTo(-.9-sway,0);g.moveTo(.65,-2.8);g.lineTo(.9+sway,0);g.stroke();
+ g.fillStyle=shade(p.coat,night?.68:1);g.beginPath();g.roundRect(-1.5,-6.2,3,4.1,.8);g.fill();
+ g.fillStyle=shade(p.skin,night?.75:1);g.beginPath();g.arc(0,-7.2,1.05,0,Math.PI*2);g.fill();
+ if(p.bag){g.fillStyle=night?'#4c4540':'#6d5847';g.fillRect(1.6,-2.8,1.5,2.3)}
+ const raw=g.getImageData(0,0,PW,PH),entries=[];
+ const o=project(0,0,0),px=project(1,0,0),pz=project(0,0,1),py=project(0,1,0);
+ const aa=px[0]-o[0],bb=pz[0]-o[0],cc=px[1]-o[1],dd=pz[1]-o[1],dy=py[1]-o[1],det=aa*dd-bb*cc;
+ for(let j=0;j<PH;j++)for(let i=0;i<PW;i++){
+  const k=(j*PW+i)*4;if(!raw.data[k+3])continue;
+  const h=Math.max(0,Math.min(1.86,(PCY-j)/9.3*1.86)),u=i-PCX,v=j-PCY-dy*h;
+  const wx=(u*dd-bb*v)/det,wz=(aa*v-cc*u)/det;
+  entries.push({i,j,k,dep:wx*basis[0][2]+h*basis[1][2]+wz*basis[2][2]});
+ }
+ const out={c,raw,entries};personSprites.set(key,out);
+ if(personSprites.size>512)personSprites.delete(personSprites.keys().next().value);
+ return out
+}
 function personWorld(pos,p,walking,t){
- if(pos.alpha<=0||!visiblePoint(pos.x,pos.y+1.62,pos.z,.85))return;
- const [px,py]=project(pos.x,pos.y,pos.z);if(px<0||px>W||py<0||py>H)return;
- const sway=walking?Math.sin(t*8+p.step)*.65:0;
- ag.save();ag.globalAlpha=pos.alpha;ag.translate(px,py);ag.scale(1.13,1.13);
- ag.fillStyle=night?'#0005':'#25382d38';ag.beginPath();ag.ellipse(1.4,1.2,2.1,.85,0,0,Math.PI*2);ag.fill();
- ag.strokeStyle=night?'#333a3f':'#303c43';ag.lineWidth=1;ag.beginPath();ag.moveTo(-.65,-2.8);ag.lineTo(-.9-sway,0);ag.moveTo(.65,-2.8);ag.lineTo(.9+sway,0);ag.stroke();
- ag.fillStyle=shade(p.coat,night?.68:1);ag.beginPath();ag.roundRect(-1.5,-6.2,3,4.1,.8);ag.fill();
- ag.fillStyle=shade(p.skin,night?.75:1);ag.beginPath();ag.arc(0,-7.2,1.05,0,Math.PI*2);ag.fill();
- if(p.bag){ag.fillStyle=night?'#4c4540':'#6d5847';ag.fillRect(1.6,-2.8,1.5,2.3)}
- ag.restore();ambientRects.push([Math.floor(px)-7,Math.floor(py)-13,15,18])
+ if(pos.alpha<=0)return;
+ const [px,py,dep]=project(pos.x,pos.y,pos.z),left=Math.round(px-PCX),top=Math.round(py-PCY);
+ if(left>=W||top>=H||left+PW<=0||top+PH<=0)return;
+ const sp=personSprite(p,walking,t),dst=personPixels.data,src=sp.raw.data;
+ dst.fill(0);let visible=0,masked=0;
+ for(const e of sp.entries){
+  const x=left+e.i,y=top+e.j;
+  if(x<0||y<0||x>=W||y>=H){masked++;continue}
+  // Blend over a narrow depth band so shelter edges do not cause popping.
+  const clearance=dep+e.dep+.38-depthAt(x,y);
+  const f=Math.max(0,Math.min(1,(clearance+.35)/.8));
+  if(f<.995)masked++;
+  if(f<=0)continue;
+  const k=e.k;dst[k]=src[k];dst[k+1]=src[k+1];dst[k+2]=src[k+2];dst[k+3]=Math.round(src[k+3]*f);visible++;
+ }
+ if(!visible)return;
+ ag.globalAlpha=pos.alpha;
+ if(masked===0)ag.drawImage(sp.c,px-PCX,py-PCY);
+ else{pg.putImageData(personPixels,0,0);ag.drawImage(personScratch,left,top)}
+ ag.globalAlpha=1;
+ ambientRects.push([left-2,top-2,PW+4,PH+4]);
 }
 const P=(t,x,z,y=.65,alpha=1)=>({t,x,z,y,alpha});
 function samplePath(path,t){if(t<path[0].t||t>=path[path.length-1].t)return null;for(let i=1;i<path.length;i++){const a=path[i-1],b=path[i];if(t>b.t)continue;const u=Math.max(0,Math.min(1,(t-a.t)/Math.max(.001,b.t-a.t))),mix=k=>a[k]+(b[k]-a[k])*u;return {x:mix('x'),z:mix('z'),y:mix('y'),alpha:mix('alpha'),walking:Math.abs(a.x-b.x)+Math.abs(a.z-b.z)+Math.abs(a.y-b.y)>.05}}return null}
@@ -375,7 +417,20 @@ function makePassengers(e){
  }
  return out;
 }
-function getPassengers(e){if(!personCache.has(e))personCache.set(e,makePassengers(e));return personCache.get(e)}
+// Decide once per scheduled stop, not every frame, whether it can be
+// represented on its assigned track. This keeps passenger paths continuous.
+function getPassengers(e){
+ if(!personCache.has(e)){
+  const w=doorWindow(e);let served=false;
+  if(w){
+   const t=(w.open+w.close)/2,all=eventsAt(t).map(ev=>state(ev,t)).filter(Boolean).sort((a,b)=>a.e.arr-b.e.arr||a.e.track-b.e.track||String(a.e.uid||a.e.id).localeCompare(String(b.e.uid||b.e.id)));
+   const accepted=[];for(const st of all){if(!accepted.some(a=>conflict(a,st)))accepted.push(st)}
+   served=accepted.some(st=>st.e===e);
+  }
+  personCache.set(e,served?makePassengers(e):[]);
+ }
+ return personCache.get(e)
+}
 const forecourt=[];
 for(let i=0;i<42;i++){
  const rr=rng(8811+i*113),side=i%2?1:-1,z=side>0?34+rr()*3.5:-35-rr()*2.2;
@@ -384,7 +439,7 @@ for(let i=0;i<42;i++){
  forecourt.push({from,to,z,duration,period,offset:rr()*period,rank:rr(),look:appearance(rr)})
 }
 let nearMemo=null;
-function nearbyEvents(t){const all=eventsAt(t),bucket=Math.floor(t/10);if(!nearMemo||nearMemo.all!==all||nearMemo.bucket!==bucket){const lo=bucket*10;nearMemo={all,bucket,events:all.filter(e=>e.track&&e.dep>=lo-330&&e.arr<=lo+630)}}return nearMemo.events}
+function nearbyEvents(t){const all=eventsAt(t),bucket=Math.floor(t/10);if(!nearMemo||nearMemo.all!==all||nearMemo.bucket!==bucket){const lo=bucket*10;nearMemo={all,bucket,events:all.filter(e=>e.track&&e.dep>=lo-500&&e.arr<=lo+900)}}return nearMemo.events}
 function clearAmbient(){for(const r of ambientRects)ag.clearRect(...r);ambientRects=[];for(const r of doorRects)dg.clearRect(...r);doorRects=[]}
 function drawAmbient(now,t,a){
  if(document.hidden)return;
@@ -399,8 +454,6 @@ function drawAmbient(now,t,a){
   if(!quiet)for(let i=0;i<2;i++){const dir=i? -1:1,z=roadCenters[i?3:0]+dir*3, x=dir*(mod(sec*4.2+i*197,840)-420);drawBike(x,z,dir,sec)}
   const people=[];
   for(const e of nearbyEvents(t))for(const p of getPassengers(e)){
-   if(p.kind==='out'&&t<p.doorEnd&&!stopped.has(e))continue;
-   if(p.kind==='in'&&t>=p.doorStart&&!stopped.has(e))continue;
    const pos=samplePath(p.path,t);if(pos){const d=project(pos.x,pos.y,pos.z)[2];people.push({p,pos,d})}
   }
   // Additional one-way public forecourt traffic: arrivals walk toward the
@@ -411,7 +464,7 @@ function drawAmbient(now,t,a){
    const f=u/duration,xx=p.from+(p.to-p.from)*f,alpha=Math.min(1,u/2,(duration-u)/2);
    const pos={x:xx,z:p.z,y:.08,alpha,walking:true};people.push({p,pos,d:project(xx,.08,p.z)[2]})
   }
-  people.sort((x,y)=>x.d-y.d);for(const q of people.slice(-320))personWorld(q.pos,q.p.look,q.pos.walking,t)
+  people.sort((x,y)=>x.d-y.d);for(const q of people)personWorld(q.pos,q.p.look,q.pos.walking,t)
  }
  ambientCost=.87*ambientCost+.13*(performance.now()-started);
 }
