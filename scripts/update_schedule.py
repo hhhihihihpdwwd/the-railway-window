@@ -43,9 +43,21 @@ def extract(path,label):
             except (ValueError,KeyError):return fallback
         def seconds(v):
             a=list(map(int,v.split(':')));return a[0]*3600+a[1]*60+(a[2] if len(a)>2 else 0)
+        def journey_stop(row):
+            stop=stops.get(row['stop_id'],{})
+            parent=stops.get(stop.get('parent_station'),{})
+            title=parent.get('stop_name') or stop.get('stop_name') or '–'
+            def read_time(value):
+                try:return seconds(value) if value else None
+                except (ValueError,AttributeError,IndexError):return None
+            arr=read_time(row.get('arrival_time') or row.get('departure_time'))
+            dep=read_time(row.get('departure_time') or row.get('arrival_time'))
+            if arr is not None and dep is not None and dep<arr:dep+=86400
+            return dict(name=title,arr=arr,dep=dep)
         records=[];services=set()
         for tid,seq in calls.items():
             t=trips[tid];r=routes[t['route_id']];a=agencies.get(r.get('agency_id','')) or r.get('route_long_name') or 'Tåg';desc=' '.join([a,r.get('route_short_name',''),r.get('route_long_name',''),t.get('trip_headsign','')]);kind='X60' if re.search(r'pendeltåg|\bSL\b|stockholms lokaltrafik',desc,re.I) else 'ER1' if re.search(r'mälartåg|mälardalstrafik',desc,re.I) else 'X2';seq.sort(key=lambda c:int(c['stop_sequence']))
+            journey=[journey_stop(row) for row in seq]
             for i,c in enumerate(seq):
                 if c['stop_id'] not in target:continue
                 prev=next((x for x in reversed(seq[:i]) if x['stop_id'] not in target),None);nxt=next((x for x in seq[i+1:] if x['stop_id'] not in target),None)
@@ -56,7 +68,7 @@ def extract(path,label):
                 st=stops[c['stop_id']];m=re.fullmatch(r'\s*([1-8])[A-Za-z]?\s*',st.get('platform_code','')) or re.search(r'(?:spår|track|platform)\s*([1-8])[A-Za-z]?\b',st.get('stop_name',''),re.I)
                 approach=side(prev,1) if prev else None;exit=side(nxt,-approach if approach else 1) if nxt else None
                 number=t.get('trip_short_name') or r.get('route_short_name') or ''
-                records.append(dict(service=t['service_id'],uid=tid+':'+c['stop_sequence'],id=' '.join(filter(None,[a,number])),operator=a,kind=kind,arr=arr,dep=dep,from_=name(seq[0]) if prev else '–',to=(t.get('trip_headsign') or name(seq[-1])) if nxt else '–',approach=approach,exit=exit,platform=int(m[1]) if m else None,arrBoard=bool(prev),depBoard=bool(nxt)))
+                records.append(dict(service=t['service_id'],uid=tid+':'+c['stop_sequence'],id=' '.join(filter(None,[a,number])),operator=a,kind=kind,arr=arr,dep=dep,from_=name(seq[0]) if prev else '–',to=(t.get('trip_headsign') or name(seq[-1])) if nxt else '–',approach=approach,exit=exit,platform=int(m[1]) if m else None,arrBoard=bool(prev),depBoard=bool(nxt),journey=journey,journeyIndex=i))
                 records[-1]['from']=records[-1].pop('from_');services.add(t['service_id'])
         cal={r['service_id']:dict(start=r['start_date'],end=r['end_date'],week=[r.get(k)=='1' for k in ('sunday','monday','tuesday','wednesday','thursday','friday','saturday')]) for r in rows('calendar.txt') if r['service_id'] in services}
         exceptions=defaultdict(dict)

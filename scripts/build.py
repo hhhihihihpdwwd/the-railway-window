@@ -474,6 +474,127 @@ $('#ambientToggle').onclick=()=>{life=!life;$('#ambientToggle').setAttribute('ar
 replace("let previousCars=[],previousSignature='';",ambient_source+"\nlet previousCars=[],previousSignature='';")
 replace("render(t,a);if(Math.floor(t)!==lastBoard)", "render(t,a);drawAmbient(now,t,a);if(Math.floor(t)!==lastBoard)")
 
+
+# Phase 5.4: inspect actual scheduled journeys without changing the simulation.
+replace("version:'0.5.3'","version:'0.5.4'")
+replace("arr:r.arr+d*86400,dep:r.dep+d*86400","arr:r.arr+d*86400,dep:r.dep+d*86400,serviceDay:d*86400")
+replace("estimatedTurn:true}","estimatedTurn:true,nextJourney:b.journey,nextJourneyIndex:b.journeyIndex}")
+# The optional local GTFS import supports the same complete stop sequence.
+replace("records.push({service:t.service_id,uid:id+':'+c.seq", """const journey=seq.map(q=>{const stop=stops.get(q.stop),parent=stops.get(stop?.parent_station);let ar=null,de=null;try{ar=parseTime(q.arr||q.dep);de=parseTime(q.dep||q.arr);if(de<ar)de+=86400}catch{}return {name:parent?.stop_name||stop?.stop_name||'–',arr:ar,dep:de}});records.push({journey,journeyIndex:i,service:t.service_id,uid:id+':'+c.seq""")
+replace("</style></head>", """
+#journeyPanel{position:fixed;z-index:100;right:294px;top:82px;width:342px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 100px);display:flex;flex-direction:column;background:#172122f5;color:var(--ink);border:1px solid #ffffff26;border-radius:12px;box-shadow:0 12px 40px #0007;padding:15px;backdrop-filter:blur(10px)}
+#journeyPanel[hidden]{display:none}
+.journey-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.journey-kicker{font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:var(--amber)}
+#journeyTitle{font-size:16px;margin:5px 0;font-weight:600;overflow-wrap:anywhere}
+#journeyClose{padding:3px 9px;font-size:19px;line-height:1.3}
+#journeySummary{font-size:12px;color:#c9d2cd;line-height:1.4;margin:4px 0 8px}
+#journeyTabs{display:flex;gap:5px;margin-bottom:8px}
+#journeyTabs:empty{display:none}
+#journeyTabs button[aria-pressed=true]{border-color:#e2c18a;color:#e2c18a}
+#journeyStatus{font-size:11px;color:#a6cfad;margin:0 0 10px}
+#journeyStops{overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px 3px 4px 0;margin:0;list-style:none}
+.journey-stop{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px;align-items:start;min-height:44px;padding:4px 0 9px}
+.journey-stop:not(:last-child):before{content:'';position:absolute;left:6px;top:15px;bottom:-6px;width:2px;background:#546263}
+.journey-stop.done:not(:last-child):before{background:#83b79a}
+.journey-marker{width:13px;height:13px;margin-top:3px;border:2px solid #778786;background:#172122;border-radius:50%;position:relative;z-index:1}
+.journey-stop.done .journey-marker{background:#83b79a;border-color:#83b79a}
+.journey-stop.here .journey-marker,.journey-stop.next .journey-marker{border-color:#e2c18a;box-shadow:0 0 0 3px #e2c18a25}
+.journey-stop.here .journey-marker{background:#e2c18a}
+.journey-stop strong{font-size:12px;display:block;font-weight:550;overflow-wrap:anywhere}
+.journey-stop small{font-size:10px;color:#9daaa6;display:block;margin-top:3px}
+.journey-stop.here strong,.journey-stop.next strong{color:#e2c18a}
+.journey-time{font-size:11px;font-variant-numeric:tabular-nums;color:#c0cbc5;text-align:right;white-space:nowrap}
+.journey-foot{font-size:10px;color:#9daaa6;line-height:1.5;border-top:1px solid #ffffff18;padding-top:9px;margin-top:8px}
+.active-row.journey-click{cursor:pointer;border-radius:4px}.active-row.journey-click:hover,.active-row.journey-click:focus-visible{background:#ffffff12;outline:1px solid #e2c18a}
+@media(max-width:850px){#journeyPanel{right:232px}}
+@media(max-width:600px){#journeyPanel{right:12px;top:auto;bottom:12px;max-height:70dvh}}
+</style></head>""")
+journey_source=r"""
+let journeyVisible=[],journeySelection=null,journeyPart=0,journeySignature='',journeyAtlas=null;
+const journeyPanel=document.createElement('section');
+journeyPanel.id='journeyPanel';journeyPanel.hidden=true;journeyPanel.setAttribute('role','dialog');journeyPanel.setAttribute('aria-labelledby','journeyTitle');
+journeyPanel.innerHTML='<div class="journey-head"><div><div class="journey-kicker">Zuglauf · Sollfahrplan</div><h2 id="journeyTitle"></h2></div><button id="journeyClose" aria-label="Zuglauf schließen">×</button></div><div id="journeySummary"></div><div id="journeyTabs"></div><div id="journeyStatus"></div><ol id="journeyStops"></ol><div class="journey-foot">Grün: laut Fahrplan passiert · Gold: aktueller / nächster Halt. Keine GPS-Ortung oder Echtzeit-Verspätungen.</div>';
+document.body.append(journeyPanel);
+function closeJourney(){journeyPanel.hidden=true;journeySelection=null;journeySignature=''}
+$('#journeyClose').onclick=closeJourney;
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&!journeyPanel.hidden)closeJourney()});
+function showJourney(e,t){
+ journeySelection=e;journeyPart=e.nextJourney&&t>=e.dep?1:0;journeySignature='';
+ journeyPanel.hidden=false;$('#journeyTabs').replaceChildren();
+ if(e.nextJourney){for(const [i,label] of ['Ankommender Zuglauf','Weiterfahrt'].entries()){
+  const button=line('button',label);button.type='button';button.onclick=()=>{journeyPart=i;journeySignature='';refreshJourney(timeNow())};$('#journeyTabs').append(button)
+ }}
+ $('#journeyStops').scrollTop=0;refreshJourney(t);$('#journeyClose').focus({preventScroll:true});
+}
+function journeyTime(n){
+ if(!Number.isFinite(n))return '–';
+ return format(n)+(n>=86400?' +'+Math.floor(n/86400):'')
+}
+function refreshJourney(t){
+ if(!journeySelection||journeyPanel.hidden)return;
+ const e=journeySelection,second=journeyPart===1;
+ const stops=second?e.nextJourney:e.journey,index=second?e.nextJourneyIndex:e.journeyIndex;
+ $('#journeyTitle').textContent=(second?e.depId:e.id)||e.kind;
+ for(const [i,b] of Array.from($('#journeyTabs').children).entries())b.setAttribute('aria-pressed',String(i===journeyPart));
+ const list=$('#journeyStops');
+ if(!Array.isArray(stops)||!stops.length||!Number.isFinite(e.serviceDay)){
+  $('#journeySummary').textContent=[e.from,e.to].filter(n=>n&&n!=='–').join(' → ');
+  $('#journeyStatus').textContent='Vollständiger Zuglauf für diesen Fahrplan nicht verfügbar.';
+  if(journeySignature!=='missing'){list.replaceChildren();journeySignature='missing'}return
+ }
+ const local=t-e.serviceDay;
+ const current=stops.findIndex(s=>Number.isFinite(s.arr)&&Number.isFinite(s.dep)&&local>=s.arr&&local<=s.dep);
+ const next=stops.findIndex(s=>Number.isFinite(s.arr)&&s.arr>local);
+ const done=stops.map(s=>Number.isFinite(s.dep)&&s.dep<local);
+ const last=done.lastIndexOf(true);
+ const states=stops.map((s,i)=>i===current?'here':done[i]?'done':i===next&&current<0?'next':'future');
+ $('#journeySummary').textContent=stops[0].name+' → '+stops.at(-1).name+' · '+stops.length+' Halte';
+ $('#journeyStatus').textContent=current>=0?'Planmäßig in '+stops[current].name:next>=0?(last>=0?'Planmäßig unterwegs nach ':'Nächster Halt: ')+stops[next].name:done.every(Boolean)?'Ziel planmäßig erreicht':'Zeitangabe nicht verfügbar';
+ const sig=journeyPart+':'+states.join(',');
+ if(sig===journeySignature)return;journeySignature=sig;
+ const scroll=list.scrollTop,firstRender=!list.children.length;
+ list.replaceChildren();
+ for(const [i,s] of stops.entries()){
+  const row=line('li','','journey-stop '+states[i]),dot=line('span','','journey-marker'),info=document.createElement('div'),labels=[];
+  dot.setAttribute('aria-hidden','true');info.append(line('strong',s.name));
+  if(i===0)labels.push('Start');if(i===stops.length-1)labels.push('Ziel');if(i===index)labels.push('Uppsala · Gleis '+(e.track||'–'));
+  if(states[i]==='done')labels.push('Passiert');if(states[i]==='here')labels.push('Aktueller Halt');if(states[i]==='next')labels.push('Nächster Halt');
+  if(labels.length)info.append(line('small',labels.join(' · ')));
+  const times=s.arr===s.dep||i===0||i===stops.length-1?journeyTime(i===stops.length-1?s.arr:s.dep):journeyTime(s.arr)+' / '+journeyTime(s.dep);
+  row.append(dot,info,line('span',times,'journey-time'));list.append(row);
+ }
+ list.scrollTop=scroll;
+ if(firstRender&&current>=0&&list.children[current])list.children[current].scrollIntoView({block:'nearest'});
+}
+// Match the actual cover crop and test only opaque, non-occluded sprite pixels.
+// Atlas pixels are loaded lazily, so no additional frame-loop cost.
+function trainAtPointer(ev){
+ if(!ready||!journeyVisible.length)return null;
+ const rect=backdrop.getBoundingClientRect(),scaleToScreen=Math.max(rect.width/W,rect.height/H);
+ if(!scaleToScreen)return null;
+ const x=(ev.clientX-rect.left+(W*scaleToScreen-rect.width)/2)/scaleToScreen,y=(ev.clientY-rect.top+(H*scaleToScreen-rect.height)/2)/scaleToScreen;
+ if(x<0||y<0||x>=W||y>=H)return null;
+ const cars=journeyVisible.flatMap(st=>carsOf(st).map(car=>({car,e:st.e}))).sort((a,b)=>b.car.depth-a.car.depth);
+ for(const {car,e} of cars){
+  const [px,py,dep]=project(car.x,0,car.z),left=gpu?px-cx:Math.round(px-cx),top=gpu?py-cy:Math.round(py-cy),sx=Math.floor(x-left),sy=Math.floor(y-top),m=meta[car.key];
+  if(!m||sx<0||sy<0||sx>=SW||sy>=SH)continue;
+  if(!journeyAtlas)journeyAtlas=pixels(images.atlasDepth);
+  const p=((m[1]+sy)*images.atlasDepth.width+m[0]+sx)*4;
+  if(journeyAtlas[p+3]<25)continue;
+  const depth=(journeyAtlas[p]*256+journeyAtlas[p+1])/512-32;
+  if(dep+depth<depthAt(x,y)-.035)continue;
+  return e
+ }
+ return null
+}
+view.addEventListener('click',ev=>{const e=trainAtPointer(ev);if(e)showJourney(e,timeNow())});
+"""
+replace("let previousCars=[],previousSignature='';",journey_source+"\nlet previousCars=[],previousSignature='';")
+replace("render(t,a);drawAmbient(now,t,a);","journeyVisible=a;render(t,a);drawAmbient(now,t,a);")
+replace("updateBoard(t,a)}}requestAnimationFrame(loop)","updateBoard(t,a);refreshJourney(t)}}requestAnimationFrame(loop)")
+replace("row.className='active-row';row.append", """row.className='active-row journey-click';row.tabIndex=0;row.setAttribute('role','button');row.setAttribute('aria-label','Zuglauf '+s.e.id+' anzeigen');row.onclick=()=>showJourney(s.e,timeNow());row.onkeydown=ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();showJourney(s.e,timeNow())}};row.append""")
+
 # Ensure script parses before it can be published.
 import subprocess
 js=re.search(r'<script>(.*)</script>',s,re.S).group(1)
