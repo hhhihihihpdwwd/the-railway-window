@@ -476,96 +476,164 @@ replace("render(t,a);if(Math.floor(t)!==lastBoard)", "render(t,a);drawAmbient(no
 
 
 # Phase 5.4: inspect actual scheduled journeys without changing the simulation.
-replace("version:'0.5.3'","version:'0.5.4'")
+replace("version:'0.5.3'","version:'0.5.5'")
 replace("arr:r.arr+d*86400,dep:r.dep+d*86400","arr:r.arr+d*86400,dep:r.dep+d*86400,serviceDay:d*86400")
 replace("estimatedTurn:true}","estimatedTurn:true,nextJourney:b.journey,nextJourneyIndex:b.journeyIndex}")
 # The optional local GTFS import supports the same complete stop sequence.
-replace("records.push({service:t.service_id,uid:id+':'+c.seq", """const journey=seq.map(q=>{const stop=stops.get(q.stop),parent=stops.get(stop?.parent_station);let ar=null,de=null;try{ar=parseTime(q.arr||q.dep);de=parseTime(q.dep||q.arr);if(de<ar)de+=86400}catch{}return {name:parent?.stop_name||stop?.stop_name||'–',arr:ar,dep:de}});records.push({journey,journeyIndex:i,service:t.service_id,uid:id+':'+c.seq""")
+replace("records.push({service:t.service_id,uid:id+':'+c.seq", """const journey=seq.map(q=>{const stop=stops.get(q.stop),parent=stops.get(stop?.parent_station);let ar=null,de=null;try{ar=parseTime(q.arr||q.dep);de=parseTime(q.dep||q.arr);if(de<ar)de+=86400}catch{}const coord=k=>{const value=parent?.[k]||stop?.[k];return value&&Number.isFinite(+value)?+value:null};return {name:parent?.stop_name||stop?.stop_name||'–',arr:ar,dep:de,lat:coord('stop_lat'),lon:coord('stop_lon')}});records.push({journey,journeyIndex:i,service:t.service_id,uid:id+':'+c.seq""")
 replace("</style></head>", """
-#journeyPanel{position:fixed;z-index:100;right:294px;top:82px;width:342px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 100px);display:flex;flex-direction:column;background:#172122f5;color:var(--ink);border:1px solid #ffffff26;border-radius:12px;box-shadow:0 12px 40px #0007;padding:15px;backdrop-filter:blur(10px)}
+
+#journeyPanel{position:fixed;z-index:100;right:294px;top:82px;width:520px;max-width:calc(100vw - 24px);max-height:calc(100dvh - 100px);display:flex;flex-direction:column;background:#172122f5;color:var(--ink);border:1px solid #ffffff26;border-radius:12px;box-shadow:0 12px 40px #0007;padding:15px;backdrop-filter:blur(10px)}
 #journeyPanel[hidden]{display:none}
 .journey-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .journey-kicker{font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:var(--amber)}
 #journeyTitle{font-size:16px;margin:5px 0;font-weight:600;overflow-wrap:anywhere}
 #journeyClose{padding:3px 9px;font-size:19px;line-height:1.3}
 #journeySummary{font-size:12px;color:#c9d2cd;line-height:1.4;margin:4px 0 8px}
-#journeyTabs{display:flex;gap:5px;margin-bottom:8px}
-#journeyTabs:empty{display:none}
-#journeyTabs button[aria-pressed=true]{border-color:#e2c18a;color:#e2c18a}
 #journeyStatus{font-size:11px;color:#a6cfad;margin:0 0 10px}
-#journeyStops{overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px 3px 4px 0;margin:0;list-style:none}
-.journey-stop{position:relative;display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:8px;align-items:start;min-height:44px;padding:4px 0 9px}
-.journey-stop:not(:last-child):before{content:'';position:absolute;left:6px;top:15px;bottom:-6px;width:2px;background:#546263}
-.journey-stop.done:not(:last-child):before{background:#83b79a}
-.journey-marker{width:13px;height:13px;margin-top:3px;border:2px solid #778786;background:#172122;border-radius:50%;position:relative;z-index:1}
-.journey-stop.done .journey-marker{background:#83b79a;border-color:#83b79a}
-.journey-stop.here .journey-marker,.journey-stop.next .journey-marker{border-color:#e2c18a;box-shadow:0 0 0 3px #e2c18a25}
-.journey-stop.here .journey-marker{background:#e2c18a}
-.journey-stop strong{font-size:12px;display:block;font-weight:550;overflow-wrap:anywhere}
-.journey-stop small{font-size:10px;color:#9daaa6;display:block;margin-top:3px}
-.journey-stop.here strong,.journey-stop.next strong{color:#e2c18a}
-.journey-time{font-size:11px;font-variant-numeric:tabular-nums;color:#c0cbc5;text-align:right;white-space:nowrap}
+#journeyMap{height:min(440px,54dvh);min-height:145px;flex-shrink:1;width:100%;border-radius:8px;overflow:hidden;background:#dce4df;color:#1b2926;isolation:isolate}
+#journeyMap .leaflet-control-attribution{font-size:9px}
+#journeyMap .leaflet-tooltip{font-size:10px;padding:3px 5px}
+.mapLegend{display:flex;gap:12px;flex-wrap:wrap;font-size:10px;margin-top:11px;color:#d0d9d4}
+.mapLegend span{display:flex;align-items:center;gap:5px}
+.mapLegend i{display:inline-block;width:19px;border-top:4px solid #249366;border-radius:2px}
+.mapLegend .mapFuture{border-top:3px dashed #91a8bd}
+.mapLegend .mapTrain{width:9px;height:9px;background:#d49b29;border:1px solid white;border-radius:50%}
 .journey-foot{font-size:10px;color:#9daaa6;line-height:1.5;border-top:1px solid #ffffff18;padding-top:9px;margin-top:8px}
 .active-row.journey-click{cursor:pointer;border-radius:4px}.active-row.journey-click:hover,.active-row.journey-click:focus-visible{background:#ffffff12;outline:1px solid #e2c18a}
-@media(max-width:850px){#journeyPanel{right:232px}}
-@media(max-width:600px){#journeyPanel{right:12px;top:auto;bottom:12px;max-height:70dvh}}
+@media(max-width:850px){#journeyPanel{right:12px;max-width:calc(100vw - 24px)}}
+@media(max-width:600px){#journeyPanel{right:12px;top:auto;bottom:12px;max-height:78dvh}#journeyMap{height:48dvh}}
 </style></head>""")
 journey_source=r"""
-let journeyVisible=[],journeySelection=null,journeyPart=0,journeySignature='',journeyAtlas=null;
+let journeyVisible=[],journeySelection=null,journeyAtlas=null,journeyMap=null,journeyLayer=null,journeyTrain=null,journeyStops=[],journeySegments=[],journeyMarkers=[],journeyToken=0,leafletPromise=null,railCache=new Map(),routeQuality='';
 const journeyPanel=document.createElement('section');
 journeyPanel.id='journeyPanel';journeyPanel.hidden=true;journeyPanel.setAttribute('role','dialog');journeyPanel.setAttribute('aria-labelledby','journeyTitle');
-journeyPanel.innerHTML='<div class="journey-head"><div><div class="journey-kicker">Zuglauf · Sollfahrplan</div><h2 id="journeyTitle"></h2></div><button id="journeyClose" aria-label="Zuglauf schließen">×</button></div><div id="journeySummary"></div><div id="journeyTabs"></div><div id="journeyStatus"></div><ol id="journeyStops"></ol><div class="journey-foot">Grün: laut Fahrplan passiert · Gold: aktueller / nächster Halt. Keine GPS-Ortung oder Echtzeit-Verspätungen.</div>';
+journeyPanel.innerHTML='<div class="journey-head"><div><div class="journey-kicker">Zuglauf · Sollfahrplan</div><h2 id="journeyTitle"></h2></div><button id="journeyClose" aria-label="Karte schließen">×</button></div><div id="journeySummary"></div><div id="journeyStatus"></div><div id="journeyMap" aria-label="Geografische Karte des Zuglaufs"></div><div class="mapLegend"><span><i class="mapDone"></i>Zurückgelegt</span><span><i class="mapFuture"></i>Bevorstehend</span><span><i class="mapTrain"></i>Zug</span></div><div id="journeyQuality" class="journey-foot"></div>';
 document.body.append(journeyPanel);
-function closeJourney(){journeyPanel.hidden=true;journeySelection=null;journeySignature=''}
+function closeJourney(){journeyPanel.hidden=true;journeySelection=null;journeyToken++;if(journeyMap)journeyMap.closePopup()}
 $('#journeyClose').onclick=closeJourney;
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&!journeyPanel.hidden)closeJourney()});
-function showJourney(e,t){
- journeySelection=e;journeyPart=e.nextJourney&&t>=e.dep?1:0;journeySignature='';
- journeyPanel.hidden=false;$('#journeyTabs').replaceChildren();
- if(e.nextJourney){for(const [i,label] of ['Ankommender Zuglauf','Weiterfahrt'].entries()){
-  const button=line('button',label);button.type='button';button.onclick=()=>{journeyPart=i;journeySignature='';refreshJourney(timeNow())};$('#journeyTabs').append(button)
- }}
- $('#journeyStops').scrollTop=0;refreshJourney(t);$('#journeyClose').focus({preventScroll:true});
+function loadLeaflet(){
+ if(window.L)return Promise.resolve(window.L);
+ if(leafletPromise)return leafletPromise;
+ leafletPromise=new Promise((resolve,reject)=>{
+  const css=document.createElement('link');css.rel='stylesheet';css.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';css.crossOrigin='anonymous';document.head.append(css);
+  const script=document.createElement('script');script.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';script.crossOrigin='anonymous';script.onload=()=>window.L?resolve(window.L):reject(Error('Karte nicht verfügbar'));script.onerror=()=>reject(Error('Karte nicht verfügbar'));document.head.append(script);
+ }).catch(e=>{leafletPromise=null;throw e});
+ return leafletPromise
 }
-function journeyTime(n){
- if(!Number.isFinite(n))return '–';
- return format(n)+(n>=86400?' +'+Math.floor(n/86400):'')
+function fullJourney(e){
+ const first=Array.isArray(e.journey)?e.journey.map(s=>({...s})):[];
+ if(!e.nextJourney?.length)return first;
+ const i=e.journeyIndex,j=e.nextJourneyIndex;
+ if(!Number.isInteger(i)||!Number.isInteger(j)||!first[i]||!e.nextJourney[j])return first;
+ const next=e.nextJourney.map(s=>({...s})),at=first[i],departure=next[j];
+ return [...first.slice(0,i),{...at,dep:departure.dep,lat:at.lat??departure.lat,lon:at.lon??departure.lon},...next.slice(j+1)];
+}
+function journeyTime(n){return Number.isFinite(n)?format(n)+(n>=86400?' +'+Math.floor(n/86400):''):'–'}
+function hasCoords(s){return Number.isFinite(s.lat)&&Number.isFinite(s.lon)&&Math.abs(s.lat)<=90&&Math.abs(s.lon)<=180}
+const coords=s=>[s.lat,s.lon];
+const distance=(a,b)=>{const k=Math.PI/180,dy=(b[0]-a[0])*k,dx=(b[1]-a[1])*k,h=Math.sin(dy/2)**2+Math.cos(a[0]*k)*Math.cos(b[0]*k)*Math.sin(dx/2)**2;return 12742000*Math.asin(Math.sqrt(Math.min(1,h)))};
+function geometryInfo(points,exact){
+ const cumulative=[0];for(let i=1;i<points.length;i++)cumulative.push(cumulative[i-1]+distance(points[i-1],points[i]));
+ return {points,cumulative,length:cumulative.at(-1),exact,done:null,future:null}
+}
+function splitGeometry(g,f){
+ const points=g.points;
+ if(f<=0)return {done:[],future:points,pos:points[0]};
+ if(f>=1)return {done:points,future:[],pos:points.at(-1)};
+ const target=g.length*f;let i=1;while(i<g.cumulative.length-1&&g.cumulative[i]<target)i++;
+ const q=(target-g.cumulative[i-1])/Math.max(1e-8,g.cumulative[i]-g.cumulative[i-1]),a=points[i-1],b=points[i],p=[a[0]+(b[0]-a[0])*q,a[1]+(b[1]-a[1])*q];
+ return {done:[...points.slice(0,i),p],future:[p,...points.slice(i)],pos:p}
+}
+async function railGeometry(stops){
+ // Request one railway-only route through all scheduled stops. Each leg
+ // is kept separately so time interpolation also works on return journeys.
+ const key=stops.map(s=>[s.lon.toFixed(5),s.lat.toFixed(5)].join(',')).join(';');
+ if(railCache.has(key))return railCache.get(key);
+ const promise=(async()=>{
+  const url='https://signal.eu.org/osm/eu/route/v1/train/'+key+'?overview=false&steps=true&geometries=geojson&alternatives=false';
+  const response=await fetch(url,{signal:AbortSignal.timeout(14000)});
+  if(!response.ok)throw Error('Rail routing unavailable');
+  const data=await response.json(),route=data.routes?.[0];
+  if(data.code!=='Ok'||route?.legs?.length!==stops.length-1)throw Error('Incomplete rail route');
+  return route.legs.map((leg,i)=>{
+   const a=coords(stops[i]),b=coords(stops[i+1]),p=leg.steps.flatMap(step=>(step.geometry?.coordinates||[]).map(c=>[c[1],c[0]]));
+   if(!p.length||p.some(c=>!c.every(Number.isFinite))||distance(a,p[0])>1500||distance(b,p.at(-1))>1500)throw Error('Rail geometry does not match stations');
+   return geometryInfo([a,...p,b],true)
+  })
+ })();
+ railCache.set(key,promise);
+ if(railCache.size>24)railCache.delete(railCache.keys().next().value);
+ try{return await promise}catch(e){railCache.delete(key);throw e}
+}
+function setupMap(L){
+ if(journeyMap)return;
+ journeyMap=L.map('journeyMap',{zoomControl:true,attributionControl:true,scrollWheelZoom:true}).setView([59.858,17.645],9);
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(journeyMap);
+ journeyLayer=L.layerGroup().addTo(journeyMap);
+}
+function showJourney(e,t){
+ journeySelection=e;journeyToken++;const token=journeyToken;journeyStops=fullJourney(e);journeySegments=[];journeyMarkers=[];journeyTrain=null;
+ journeyPanel.hidden=false;$('#journeyTitle').textContent=e.id+(e.nextJourney&&e.depId&&e.depId!==e.id?' / '+e.depId:'');
+ $('#journeySummary').textContent=journeyStops.length?journeyStops[0].name+' → '+journeyStops.at(-1).name+' · '+journeyStops.length+' Halte':[e.from,e.to].filter(n=>n&&n!=='–').join(' → ');
+ $('#journeyStatus').textContent='Karte wird geladen …';$('#journeyQuality').textContent='Sollfahrplan · keine GPS-Position. '+(e.estimatedTurn?'Weiterfahrt in Uppsala ist eine angenommene Fahrzeugwende.':'');
+ if(journeyLayer)journeyLayer.clearLayers();
+ loadLeaflet().then(L=>{
+  if(token!==journeyToken)return;setupMap(L);journeyMap.invalidateSize();
+  if(journeyStops.length<2||!journeyStops.every(hasCoords)){
+   $('#journeyStatus').textContent='Vollständige Stationskoordinaten fehlen in diesem Fahrplan.';
+   return
+  }
+  journeySegments=journeyStops.slice(1).map((s,i)=>geometryInfo([coords(journeyStops[i]),coords(s)],false));
+  routeQuality='Schienenverlauf wird geladen …';drawJourneyMap(true);refreshJourney(timeNow());
+  railGeometry(journeyStops).then(segments=>{
+   if(token!==journeyToken)return;journeySegments=segments;routeQuality='Schienenverlauf: OSM-Routing (angenommener Fahrweg).';drawJourneyMap(false);refreshJourney(timeNow())
+  }).catch(()=>{
+   if(token!==journeyToken)return;routeQuality='Schienenrouting nicht verfügbar: gestrichelte Luftlinien zwischen Stationen.';refreshJourney(timeNow())
+  })
+ }).catch(()=>{if(token===journeyToken)$('#journeyStatus').textContent='Karte konnte nicht geladen werden.'});
+ $('#journeyClose').focus({preventScroll:true})
+}
+function drawJourneyMap(fit){
+ const L=window.L;journeyLayer.clearLayers();journeyMarkers=[];
+ for(const g of journeySegments){
+  // Green line is wider; future dashes remain visible on overlapping return tracks.
+  g.done=L.polyline([],{color:'#249366',weight:7,opacity:.94,dashArray:g.exact?null:'8 7',interactive:false}).addTo(journeyLayer);
+  g.future=L.polyline([],{color:'#627b92',weight:4,opacity:.9,dashArray:'7 7',interactive:false}).addTo(journeyLayer);
+ }
+ for(const [i,s] of journeyStops.entries()){
+  const m=L.circleMarker(coords(s),{radius:i===0||i===journeyStops.length-1?6:4,weight:2,fillOpacity:1}).addTo(journeyLayer);
+  const label=line('span',s.name);m.bindTooltip(label,{permanent:i===0||i===journeyStops.length-1||/uppsala/i.test(s.name),direction:'auto',opacity:.93});
+  const popup=document.createElement('div');popup.append(line('strong',s.name),line('div','Ankunft '+journeyTime(s.arr)+' · Abfahrt '+journeyTime(s.dep)));m.bindPopup(popup);journeyMarkers.push(m)
+ }
+ journeyTrain=L.circleMarker(coords(journeyStops[0]),{radius:8,color:'#fff',weight:3,fillColor:'#d49b29',fillOpacity:1}).addTo(journeyLayer);
+ journeyTrain.bindTooltip('Zug · simulierte Position',{direction:'top'});
+ if(fit)journeyMap.fitBounds(L.latLngBounds(journeyStops.map(coords)).pad(.12),{maxZoom:13,animate:false})
 }
 function refreshJourney(t){
- if(!journeySelection||journeyPanel.hidden)return;
- const e=journeySelection,second=journeyPart===1;
- const stops=second?e.nextJourney:e.journey,index=second?e.nextJourneyIndex:e.journeyIndex;
- $('#journeyTitle').textContent=(second?e.depId:e.id)||e.kind;
- for(const [i,b] of Array.from($('#journeyTabs').children).entries())b.setAttribute('aria-pressed',String(i===journeyPart));
- const list=$('#journeyStops');
- if(!Array.isArray(stops)||!stops.length||!Number.isFinite(e.serviceDay)){
-  $('#journeySummary').textContent=[e.from,e.to].filter(n=>n&&n!=='–').join(' → ');
-  $('#journeyStatus').textContent='Vollständiger Zuglauf für diesen Fahrplan nicht verfügbar.';
-  if(journeySignature!=='missing'){list.replaceChildren();journeySignature='missing'}return
+ if(!journeySelection||journeyPanel.hidden||!journeySegments.length||!journeyTrain)return;
+ const e=journeySelection,stops=journeyStops,local=t-e.serviceDay;
+ if(!Number.isFinite(local))return;
+ let position=coords(stops[0]),activeLeg=-1;
+ for(let i=0;i<journeySegments.length;i++){
+  const g=journeySegments[i],a=stops[i],b=stops[i+1];
+  const dep=Number.isFinite(a.dep)?a.dep:a.arr,arr=Number.isFinite(b.arr)?b.arr:b.dep;
+  const f=!Number.isFinite(dep)||!Number.isFinite(arr)?0:local<=dep?0:local>=arr?1:Math.max(0,Math.min(1,(local-dep)/Math.max(1,arr-dep)));
+  // Avoid redrawing already completed or untouched geometry every second.
+  if(g.lastFraction!==f){const split=splitGeometry(g,f);g.done.setLatLngs(split.done);g.future.setLatLngs(split.future);g.lastFraction=f;g.pos=split.pos}
+  if(f>0){position=g.pos;if(f<1)activeLeg=i}
  }
- const local=t-e.serviceDay;
+ // Ensure future segments render above completed segments when the same track is reused.
+ for(const g of journeySegments)g.future.bringToFront();
  const current=stops.findIndex(s=>Number.isFinite(s.arr)&&Number.isFinite(s.dep)&&local>=s.arr&&local<=s.dep);
  const next=stops.findIndex(s=>Number.isFinite(s.arr)&&s.arr>local);
- const done=stops.map(s=>Number.isFinite(s.dep)&&s.dep<local);
- const last=done.lastIndexOf(true);
- const states=stops.map((s,i)=>i===current?'here':done[i]?'done':i===next&&current<0?'next':'future');
- $('#journeySummary').textContent=stops[0].name+' → '+stops.at(-1).name+' · '+stops.length+' Halte';
- $('#journeyStatus').textContent=current>=0?'Planmäßig in '+stops[current].name:next>=0?(last>=0?'Planmäßig unterwegs nach ':'Nächster Halt: ')+stops[next].name:done.every(Boolean)?'Ziel planmäßig erreicht':'Zeitangabe nicht verfügbar';
- const sig=journeyPart+':'+states.join(',');
- if(sig===journeySignature)return;journeySignature=sig;
- const scroll=list.scrollTop,firstRender=!list.children.length;
- list.replaceChildren();
- for(const [i,s] of stops.entries()){
-  const row=line('li','','journey-stop '+states[i]),dot=line('span','','journey-marker'),info=document.createElement('div'),labels=[];
-  dot.setAttribute('aria-hidden','true');info.append(line('strong',s.name));
-  if(i===0)labels.push('Start');if(i===stops.length-1)labels.push('Ziel');if(i===index)labels.push('Uppsala · Gleis '+(e.track||'–'));
-  if(states[i]==='done')labels.push('Passiert');if(states[i]==='here')labels.push('Aktueller Halt');if(states[i]==='next')labels.push('Nächster Halt');
-  if(labels.length)info.append(line('small',labels.join(' · ')));
-  const times=s.arr===s.dep||i===0||i===stops.length-1?journeyTime(i===stops.length-1?s.arr:s.dep):journeyTime(s.arr)+' / '+journeyTime(s.dep);
-  row.append(dot,info,line('span',times,'journey-time'));list.append(row);
- }
- list.scrollTop=scroll;
- if(firstRender&&current>=0&&list.children[current])list.children[current].scrollIntoView({block:'nearest'});
+ if(current>=0)position=coords(stops[current]);
+ journeyTrain.setLatLng(position).bringToFront();
+ for(const [i,m] of journeyMarkers.entries()){const done=Number.isFinite(stops[i].dep)&&local>stops[i].dep;const here=i===current;m.setStyle({color:here?'#b67e15':done?'#19744d':'#526a80',fillColor:here?'#e7b743':done?'#249366':'#f1f3f5'});m.bringToFront()}
+ journeyTrain.bringToFront();
+ $('#journeyStatus').textContent=current>=0?'Planmäßig in '+stops[current].name:next>=0?'Nächster Halt: '+stops[next].name:local>=(stops.at(-1).arr??Infinity)?'Ziel planmäßig erreicht':'Position laut Fahrplan';
+ $('#journeyQuality').textContent=routeQuality+' · Position aus Sollfahrplan, kein GPS.'+(e.estimatedTurn?' Fahrzeugwende in Uppsala geschätzt.':'');
 }
 // Match the actual cover crop and test only opaque, non-occluded sprite pixels.
 // Atlas pixels are loaded lazily, so no additional frame-loop cost.

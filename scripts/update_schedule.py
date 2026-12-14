@@ -53,7 +53,14 @@ def extract(path,label):
             arr=read_time(row.get('arrival_time') or row.get('departure_time'))
             dep=read_time(row.get('departure_time') or row.get('arrival_time'))
             if arr is not None and dep is not None and dep<arr:dep+=86400
-            return dict(name=title,arr=arr,dep=dep)
+            def coordinate(key,limit):
+                for item in (parent,stop):
+                    try:
+                        value=float(item.get(key,''))
+                        if -limit<=value<=limit and value!=0:return round(value,6)
+                    except (ValueError,TypeError):pass
+                return None
+            return dict(name=title,arr=arr,dep=dep,lat=coordinate('stop_lat',90),lon=coordinate('stop_lon',180))
         records=[];services=set()
         for tid,seq in calls.items():
             t=trips[tid];r=routes[t['route_id']];a=agencies.get(r.get('agency_id','')) or r.get('route_long_name') or 'Tåg';desc=' '.join([a,r.get('route_short_name',''),r.get('route_long_name',''),t.get('trip_headsign','')]);kind='X60' if re.search(r'pendeltåg|\bSL\b|stockholms lokaltrafik',desc,re.I) else 'ER1' if re.search(r'mälartåg|mälardalstrafik',desc,re.I) else 'X2';seq.sort(key=lambda c:int(c['stop_sequence']))
